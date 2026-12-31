@@ -2,11 +2,12 @@
 
 use crate::rules::{Allow, Rule, is_exception, matches};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Krate {
     /// 표에서 쓰는 이름. `crates/plugin/abi`는 `plugin/abi`다
     pub name: String,
+    pub dir: PathBuf,
     pub deps: Vec<String>,
 }
 
@@ -37,6 +38,7 @@ pub fn from_metadata(meta: &Value) -> Option<Vec<Krate>> {
             let deps = p["dependencies"].as_array()?.iter();
             Some(Krate {
                 name: name_of(dir)?,
+                dir: dir.to_owned(),
                 deps: deps
                     .filter_map(|d| name_of(Path::new(d["path"].as_str()?)))
                     .collect(),
@@ -89,6 +91,7 @@ mod tests {
     fn krate(name: &str, deps: &[&str]) -> Krate {
         Krate {
             name: name.into(),
+            dir: PathBuf::new(),
             deps: deps.iter().map(|d| d.to_string()).collect(),
         }
     }

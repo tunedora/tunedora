@@ -1,5 +1,6 @@
 mod deps;
 mod rules;
+mod uses;
 
 use deps::Violation;
 use std::process::{Command, ExitCode};
@@ -53,7 +54,19 @@ fn check_deps() -> Result<(usize, Vec<String>), Error> {
     let crates =
         deps::from_metadata(&serde_json::from_slice(&out.stdout)?).ok_or("cargo metadata")?;
 
-    let problems = deps::check(&rules, &crates).iter().map(describe).collect();
+    let mut problems: Vec<String> = deps::check(&rules, &crates).iter().map(describe).collect();
+    for (file, misuse) in uses::check(&crates)? {
+        let file = file.strip_prefix(root).unwrap_or(&file).display();
+        problems.push(match misuse {
+            uses::Misuse::Item { item, allowed } => format!(
+                "{file}에서 {item} 사용은 허용되지 않습니다. {}에서만 쓸 수 있으니 제거하세요",
+                allowed.join(", ")
+            ),
+            uses::Misuse::Glob => format!(
+                "{file}에서 tunedora_model을 통째로(*) 가져왔습니다. 필요한 것만 이름으로 가져오세요"
+            ),
+        });
+    }
     Ok((crates.len(), problems))
 }
 
