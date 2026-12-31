@@ -19,11 +19,27 @@ name = "tunedora-command"
 version = "0.0.0"
 
 [[package]]
+name = "tunedora-compressor"
+version = "0.0.0"
+
+[[package]]
+name = "tunedora-delay-reverb"
+version = "0.0.0"
+
+[[package]]
+name = "tunedora-distortion"
+version = "0.0.0"
+
+[[package]]
 name = "tunedora-dsp"
 version = "0.0.0"
 
 [[package]]
 name = "tunedora-engine"
+version = "0.0.0"
+
+[[package]]
+name = "tunedora-eq-filter"
 version = "0.0.0"
 
 [[package]]
@@ -47,6 +63,10 @@ name = "tunedora-plugin-ipc"
 version = "0.0.0"
 
 [[package]]
+name = "tunedora-sampler"
+version = "0.0.0"
+
+[[package]]
 name = "tunedora-sdk"
 version = "0.0.0"
 
@@ -56,4 +76,8 @@ version = "0.0.0"
 
 [[package]]
 name = "tunedora-vst3-host"
+version = "0.0.0"
+
+[[package]]
+name = "tunedora-wavetable-synth"
 version = "0.0.0"
