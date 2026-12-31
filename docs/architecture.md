@@ -45,7 +45,7 @@ AI(ai) → command::Gate ─────┘                                  │
 | `Node`, `NodeSlot` | 노드, 노드 칸 | 엔진이 처리하는 단위 하나와 그것이 놓이는 배열 자리 |
 | `Edge`, `EdgeId` | 연결, 연결 번호 | 노드 사이의 오디오 길. 번호는 재사용하지 않는다 |
 | `Cell` | 요청 칸 | `SandboxRegion` 안에서 블록 하나를 주고받는 자리 |
-| `Transaction` | 트랜잭션 | `command`가 한 번에 적용하는 명령 묶음. undo 한 번의 단위 |
+| `Transaction` | 트랜잭션 | `command`가 한 번에 적용하는 명령 묶음. undo의 기본 단위. AI 요청 하나가 이어서 낸 묶음은 합쳐서 한 번이다 |
 | `TopologyBatch` | 토폴로지 묶음 | 엔진 구조를 한 번에 바꾸는 묶음 |
 
 - 소리가 지나는 길은 `Channel → MixerInsert → 마스터` 하나다. 오디오 클립도 `Audio` 채널을 거친다.
