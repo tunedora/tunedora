@@ -4,6 +4,13 @@ members = [
     "crates/base",
     "crates/dsp",
     "crates/plugin/abi",
+    "crates/platform",
+    "crates/model",
+    "crates/media",
+    "crates/command",
+    "crates/engine",
+    "crates/ui",
+    "crates/ai",
 ]
 
 [workspace.package]
