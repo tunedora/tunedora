@@ -46,7 +46,7 @@
 
 - `QueryPerformanceCounter`
 - `SetEvent`, `SetWaitableTimerEx`, `WaitForMultipleObjects`
-- WASAPI의 버퍼 얻기, 돌려주기, 채워진 양 조회
+- WASAPI의 버퍼 얻기, 돌려주기, 채워진 양 조회, `IAudioClock::GetPosition`. 마지막 것은 `t0`(2.1)에 쓴다. 1A에서 걸린 시간의 최댓값을 재고, 길면 메인이 읽어 넘기는 방식으로 바꾼다 `[측정]`
 
 `engine`은 이 호출을 직접 하지 않는다. `WaitPort`(3.2)와 `apps/daw`가 조립한 장치 루프를 거친다.
 
