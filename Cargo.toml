@@ -11,6 +11,10 @@ members = [
     "crates/engine",
     "crates/ui",
     "crates/ai",
+    "crates/plugin/ipc",
+    "crates/plugin/host",
+    "crates/plugin/sdk",
+    "crates/plugin/vst3-host",
 ]
 
 [workspace.package]
