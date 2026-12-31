@@ -1,0 +1,83 @@
+mod deps;
+mod rules;
+
+use deps::Violation;
+use std::process::{Command, ExitCode};
+use std::{env, fs, path::Path};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args != ["check-deps"] {
+        eprintln!("사용법: cargo xtask check-deps");
+        return ExitCode::from(2);
+    }
+    match check_deps() {
+        Ok((count, problems)) if problems.is_empty() => {
+            println!("크레이트 {count}개 의존 검사 통과");
+            ExitCode::SUCCESS
+        }
+        Ok((_, problems)) => {
+            for p in &problems {
+                eprintln!("{p}");
+            }
+            let count = problems.len();
+            eprintln!("의존 규칙 위반이 {count}건 있습니다. 위 항목을 고친 뒤 다시 실행하세요");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+type Error = Box<dyn std::error::Error>;
+
+/// 살펴본 크레이트 수와 찾은 위반을 돌려준다.
+fn check_deps() -> Result<(usize, Vec<String>), Error> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("xtask")?;
+    let doc = fs::read_to_string(root.join("docs/architecture.md"))?;
+    let rules = rules::parse(&doc.replace("\r\n", "\n")).ok_or(
+        "docs/architecture.md에서 \"의존 규칙\" 표를 찾지 못했습니다. 표 제목과 형식을 확인하세요",
+    )?;
+
+    let out = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into());
+    }
+    let crates =
+        deps::from_metadata(&serde_json::from_slice(&out.stdout)?).ok_or("cargo metadata")?;
+
+    let problems = deps::check(&rules, &crates).iter().map(describe).collect();
+    Ok((crates.len(), problems))
+}
+
+fn describe(v: &Violation) -> String {
+    match v {
+        Violation::Forbidden {
+            krate,
+            dep,
+            allowed,
+        } => {
+            let allowed = if allowed.is_empty() {
+                "없음".to_owned()
+            } else {
+                allowed.join(", ")
+            };
+            format!(
+                "{krate} 크레이트가 허용되지 않은 {dep}에 의존합니다 (허용: {allowed}). 의존을 제거하세요"
+            )
+        }
+        Violation::NotInTable(krate) => {
+            format!("{krate} 크레이트가 docs/architecture.md의 의존 표에 없습니다. 표에 추가하세요")
+        }
+        Violation::NotInRepo(krate) => format!(
+            "{krate} 크레이트가 의존 표에는 있지만 레포에 없습니다. 표에서 빼거나 레포와 맞추세요"
+        ),
+    }
+}
