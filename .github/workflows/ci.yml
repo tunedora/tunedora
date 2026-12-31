@@ -23,3 +23,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo xtask check-deps
+      # AI를 꺼도 온전한 DAW여야 한다 (docs/architecture.md)
+      - run: cargo clippy -p tunedora --no-default-features --all-targets --locked -- -D warnings
+      - run: cargo test -p tunedora --no-default-features --locked
