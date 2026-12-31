@@ -1,3 +1,4 @@
 # vst3-host
 
-기존 VST3를 Tunedora 규격으로 바꿔 주는 어댑터. plugin-sandbox 안에서 돈다. VST2는 지원하지 않는다.
+기존 VST3 플러그인을 Tunedora 규격으로 바꿔 주는 어댑터입니다.
+`plugin-sandbox` 프로세스 안에서 돌며, VST2는 지원하지 않습니다.

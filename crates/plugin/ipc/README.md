@@ -1,3 +1,4 @@
 # ipc
 
-DAW와 plugin-sandbox 사이의 공유 메모리와 메시지.
+DAW와 `plugin-sandbox` 사이의 공유 메모리와 메시지 통신을 담당합니다.
+플러그인 스캔이나 로딩 로직은 다루지 않습니다.
