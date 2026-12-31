@@ -9,12 +9,15 @@
 
 ## 의존 규칙
 
+`docs/architecture.md`의 의존 표가 기준이다. 특히 다음을 본다.
+
 - `base`, `dsp`, `plugin/abi`는 워크스페이스의 다른 크레이트에 의존하지 않는다
-- `engine`은 `ui`와 `ai`에 의존하지 않는다
+- `engine`은 `ui`, `ai`, `platform`, `plugin/ipc`에 의존하지 않는다
+- `plugin/vst3-host`는 `plugin/ipc`에 의존하지 않는다
 - `plugins/*`는 `plugin/sdk`와 `dsp`만 쓴다
 - `ui`와 `ai`는 `model`을 직접 바꾸지 않고 `command`를 거친다
 
-`Cargo.toml`이 바뀐 PR은 이 네 가지를 먼저 확인한다.
+`Cargo.toml`이 바뀐 PR은 이것부터 확인한다.
 
 ## 공통
 

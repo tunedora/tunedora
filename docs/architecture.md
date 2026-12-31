@@ -72,6 +72,7 @@ AI(ai) → command::Gate ─────┘                                  │
 | `apps/daw` | 전부. 조립은 여기서만 한다 |
 
 - `engine`은 `ui`, `ai`, 샌드박스, IPC, `platform`을 모른다. `engine`이 트레이트 둘을 정의하고 `plugin/host`가 구현한다. `RtProcessor`는 노드 하나의 처리이고, `WaitPort`는 시각 읽기와 기한이 있는 대기다.
+- 창 편집, 호스트 값, CC의 순서를 가리는 일은 `apps/plugin-sandbox`가 맡는다. 비교하는 키의 타입은 `base`에 둔다. `plugin/vst3-host`는 CC가 어느 파라미터에 묶였는지만 답하고 순서 번호를 모른다.
 - `model`을 바꾸는 함수는 `model::edit`에 모은다. `command`만 쓴다.
 - `apps/daw`에서 `ai`는 끌 수 있는 기능(feature)이다. 다른 크레이트는 `ai`에 의존하지 않는다.
 - `xtask check-deps`가 이 표와 `model::edit`, `UserToken::issue`의 사용처를 검사한다.
@@ -83,7 +84,7 @@ AI(ai) → command::Gate ─────┘                                  │
 
 | # | 통로 | 방향 | 크기 | 가득 찼을 때 / 비었을 때 |
 |---|---|---|---|---|
-| 1 | `RealtimeControlQueue` | 메인 → 오디오 | 1024칸 × 64B. 그중 64칸은 정지·패닉·트랜스포트·`NodeControl` 전용 | `SetParam`과 `SyncParamShadow`는 메인이 파라미터마다 마지막 것 하나만 들고 기다린다. 오디오는 **매 블록 끝까지 비운다.** 다른 통로의 상태를 보지 않는다 |
+| 1 | `RealtimeControlQueue` | 메인 → 오디오 | 1024칸 × 64B. 그중 64칸은 정지·패닉·트랜스포트·`NodeControl` 전용 | `SetParam`과 `SyncParamShadow`는 메인이 파라미터마다 마지막 것 하나만 들고 기다린다. 오디오는 매 블록 **그 블록을 시작할 때 들어 있던 것을 모두** 비운다. 다른 통로의 상태를 보지 않는다 |
 | 2 | `TopologyQueue` | 메인 → 오디오 | `TopologyBatch` 포인터 64칸 | 메인은 마지막 `Project` 하나만 들고 기다린다. 오디오는 `RetireQueue`에 빈칸이 있을 때만 한 블록에 하나 꺼낸다 |
 | 3 | `RetireQueue` | 오디오 → 메인 | 포인터 128칸 | `TopologyQueue`만 멈춘다. 정지, 패닉, 파라미터는 계속 처리된다 |
 | 4 | `StatusQueue` | 오디오 → 메인 | 4096칸 × 32B | 버리고 `resync`를 표시한다. 메인이 `MeterBoard`에서 현재 상태를 다시 읽는다 |
@@ -93,8 +94,11 @@ AI(ai) → command::Gate ─────┘                                  │
 | 8 | `SandboxRegion` | 오디오 ↔ 샌드박스 처리 스레드, 인스턴스마다 | 180,800B (4입력 2출력) | 기한을 넘기면 `TIMED_OUT → DRAINING → RESYNC` |
 
 2번과 3번은 1B단계에서 노드 설치·제거만 되는 최소판으로 만들고 2단계에서 넓힌다. 1A단계에는 없다.
+4번은 2단계에서 만든다. 그 전에는 메인이 `MeterBoard`를 초당 30번 읽어 상태를 안다.
 
-`MeterBoard`는 통로가 아니라 게시판이다. 미터, 재생 위치, 적용한 묶음 번호, 노드 상태의 **최신 값**을 원자 변수로 덮어쓴다. 오디오만 쓰고 메인만 읽는다. `StatusQueue`는 빨리 알리는 힌트이고 진실은 `MeterBoard`에 있다. 그래서 알림이 유실돼도 노드 삭제가 멈추지 않는다.
+1번과 5번을 비울 때는 블록을 시작하면서 꼬리를 한 번 읽고 거기까지만 꺼낸다. 비우는 동안 들어온 것은 다음 블록 몫이다. 그래서 한 블록의 일이 큐 크기를 넘지 않는다.
+
+`MeterBoard`는 통로가 아니라 게시판이다. 미터, 재생 위치, 적용한 묶음 번호, 노드 상태의 **최신 값**을 원자 변수로 덮어쓴다. 오디오만 쓰고 메인만 읽는다. `StatusQueue`는 빨리 알리는 힌트이고 진실은 `MeterBoard`에 있다. 그래서 알림이 유실돼도 노드 삭제가 멈추지 않는다. `(generation, 상태)`는 원자 변수 하나에 묶어 함께 읽힌다. 나머지 값끼리는 서로 다른 블록의 것일 수 있다.
 
 ## 시간 기준
 
