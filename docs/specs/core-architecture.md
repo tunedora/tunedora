@@ -806,14 +806,15 @@ reason: None | Crashed | TimedOut | Failed | RestoreFailed | SkippedWhilePlaying
 | 앞으로 가져오기 실패 | 작업 표시줄에서 깜빡이고 DAW의 버튼으로 다시 열 수 있게 한다 |
 | 플러그인의 모달 창 | 편집 창을 소유자로 둔다. 묶이는 범위가 샌드박스 안으로 끝난다 |
 | DAW와의 통신 | `SendMessage`를 쓰지 않는다. 모든 요청은 파이프로 비동기 처리한다 |
-| DPI | Per-Monitor V2. `WM_DPICHANGED` → `setContentScaleFactor` → 크기 협상 → `onSize` |
-| 플러그인이 먼저 요청한 크기 변경 | VST3는 `IPlugFrame::resizeView`를 받으면 그 안에서 창 크기를 맞추고 `onSize`를 부른다. CLAP은 `request_resize`다. 모니터의 작업 영역을 넘으면 거기에 맞춰 줄인다 |
+| 여는 순서 | `createView` → `getSize` → 창 만들기 → `setFrame` → `setContentScaleFactor` → `attached` → **`getSize`를 다시** → 창 크기 맞추기 → 보이기. 배율을 붙인 뒤에 알리면 크기가 틀리는 플러그인이 있고, 붙인 뒤에야 크기가 정해지는 플러그인도 있다. `attached` 안에서 `resizeView`가 들어올 수 있다 |
+| DPI | Per-Monitor V2. 모니터를 옮기면 `WM_GETDPISCALEDSIZE`가 먼저 온다. 여기서 새 배율을 `setContentScaleFactor`로 알리고 플러그인이 `resizeView`로 답한 크기를 돌려준다. 이어서 오는 `WM_DPICHANGED`에서 창을 그 크기로 옮기고 `onSize`를 부른다. 크기는 물리 픽셀로만 계산한다. 배율을 곱했다 나누면 반올림 때문에 창이 조금씩 커진다 |
+| 플러그인이 먼저 요청한 크기 변경 | VST3는 `IPlugFrame::resizeView`를 받으면 그 안에서 창 크기를 맞추고 `onSize`를 부른다. `onSize` 안에서 또 요청하는 플러그인이 있어 재진입 표시를 둔다. CLAP은 `request_resize`다. 모니터의 작업 영역을 넘으면 거기에 맞춰 줄인다 |
 | DPI를 모르는 플러그인 | 자동으로 판정하지 않는다. 사용자가 편집 창 메뉴에서 고르면 상태를 캡처한 뒤 그 샌드박스만 DPI 비인식으로 다시 띄워 Windows가 확대하게 한다. 고른 것은 플러그인마다 기억한다 |
 
-**키보드.** 편집 창에 포커스가 있어도 스페이스로 재생과 정지가 되어야 한다. 판단은 샌드박스의 창 층이 하고, 플러그인에 묻는 일은 포맷별 백엔드(4.1)에 맡긴다.
+**키보드.** 편집 창에 포커스가 있어도 스페이스로 재생과 정지가 되어야 한다. 판단은 샌드박스의 창 층이 하고, 플러그인에 묻는 일은 포맷별 백엔드(4.1)에 맡긴다. 메시지 루프에서 `DispatchMessage`보다 **먼저** 본다. 쓰지 않은 키를 부모 창에 넘기지 않는 화면 라이브러리가 있어서 뒤에서는 잡을 수 없다.
 
 1. 텍스트 입력 중이면 플러그인에 보낸다. 캐럿이 있거나, 입력 컨트롤에 포커스가 있거나, IME 조합 중이면 입력 중으로 본다.
-2. 아니면 백엔드에 먼저 묻고, 처리하지 않은 전역 키만 DAW로 보낸다. VST3 백엔드는 `IPlugView::onKeyDown`에 묻는다. CLAP `gui`에는 물어볼 함수가 없으므로 CLAP 백엔드는 전역 키를 바로 DAW로 넘기고 나머지는 플러그인 창에 그대로 보낸다.
+2. 아니면 백엔드에 먼저 묻고, 처리하지 않은 전역 키만 DAW로 보낸다. VST3 백엔드는 전역 키일 때만 `IPlugView::onKeyDown`에 묻는다. 다른 키에도 부르면 플러그인 창이 받은 것과 겹쳐 두 번 눌린다. CLAP `gui`에는 물어볼 함수가 없으므로 CLAP 백엔드는 전역 키를 바로 DAW로 넘기고 나머지는 플러그인 창에 그대로 보낸다.
 3. 키 업은 키 다운이 간 곳으로 보낸다.
 4. 직접 그린 입력칸은 알아낼 수 없다. 플러그인마다 "키보드를 플러그인에 보내기"를 켤 수 있게 한다.
 5. 포커스를 잃으면 PC 키보드로 켠 노트를 모두 끈다.
@@ -961,11 +962,11 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 
 | 단계 | 들어갈 때 | 되돌릴 때 |
 |---|---|---|
-| `MODULE` | `LoadLibrary`, `InitDll`(있으면), `GetPluginFactory` | `ExitDll`(있으면), `FreeLibrary` |
+| `MODULE` | `LoadLibrary`, `InitDll`(있으면), `GetPluginFactory`. `IPluginFactory3`이면 `setHostContext` | 팩토리 해제, `ExitDll`(있으면), `FreeLibrary`. 팩토리는 `terminate`가 모두 끝날 때까지 쥐고 있는다 |
 | `COMPONENT` | `IComponent` 생성, `initialize` | `terminate`, 해제 |
 | `CONTROLLER` | 아래의 단일형 또는 분리형 | 분리형만 `terminate`, 해제 |
-| `CONNECTED` | `setComponentHandler`. 분리형이면 `IConnectionPoint`를 양쪽으로 연결하고 컴포넌트 상태를 `setComponentState`로 전달 | 편집 창 제거, 양쪽 연결 해제, `setComponentHandler(nullptr)` |
-| `CONFIGURED` | 입출력 구성 협상(`setBusArrangements`, `activateBus`), `setupProcessing` | 없음 |
+| `CONNECTED` | `setComponentHandler`. 분리형이면 `IConnectionPoint`를 양쪽으로 연결하고 컴포넌트 상태를 `setComponentState`로 전달. 만든 직후에도 한다. 스트림은 처음으로 되감아 넘기고, `kResultFalse`는 무시한다 | 편집 창 제거, 양쪽 연결 해제, `setComponentHandler(nullptr)` |
+| `CONFIGURED` | `setBusArrangements` → `setupProcessing` → `activateBus`. 이벤트 입력도 켠다. 파라미터 수를 한 번 더 읽는다 | 없음 |
 | `ACTIVE` | `setActive(true)` | `setActive(false)` |
 | `PROCESSING` | `setProcessing(true)` | `setProcessing(false)` |
 
@@ -975,12 +976,15 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 - **추가 출력이 있는 악기를 거부하지 않는다.** 첫 출력만 켜고 나머지는 비활성으로 둔다. 비활성 출력에도 채널 수에 맞는 더미 무음 버퍼를 넘기고 결과는 버린다. 비활성 출력에 그대로 쓰는 플러그인이 있기 때문이다. 버퍼는 `CONFIGURED`에서 미리 잡고, CLAP도 같은 규칙이다.
 - **사이드체인 입력은 슬롯이 원천을 골랐을 때만 켠다.** 켜고 끌 수 없는 CLAP은 4.1의 표대로 무음을 준다. 고르지 않았는데 켜 두면 무음을 듣고 누르지 않는 플러그인이 있다. 원천을 고르거나 없애면 멈춤 절차로 입력 구성을 다시 정한다. 다른 원천으로 바꾸는 것은 연결만 갈아 끼우므로 멈추지 않는다. 모노 원천도 2채널로 준다. 사이드체인 입력이 없는 플러그인에는 고르는 자리를 보이지 않는다. 입력이 둘 이상이면 첫 번째만 쓴다.
 - 선택적 인터페이스가 없는 것은 오류가 아니다.
+- **호스트 컨텍스트.** `initialize`에 `IHostApplication`을 넘긴다. `createInstance`로 `IMessage`와 `IAttributeList`를 만들어 주지 않으면 컴포넌트와 컨트롤러가 말을 주고받지 못한다.
+- **`ProcessContext`.** 샘플레이트, 곡 위치, 템포, 박자표, `kPlaying`을 블록마다 채운다. 정지 상태를 보고 노트와 잔향을 끄는 플러그인이 있으므로 정지 중에 건반을 칠 때도 맞게 준다.
+- 입력이나 출력이 0개여도 빈 값의 주소를 넘긴다. 널 포인터를 받으면 죽는 플러그인이 있다.
 
 **스레드와 COM.** 둘은 다른 문제다.
 
 | | 규칙 |
 |---|---|
-| Windows COM | UI 스레드에서 `OleInitialize`로 STA를 만든다. 플러그인 화면의 끌어 놓기, 클립보드, 파일 창 때문이다 |
+| Windows COM | UI 스레드에서 `OleInitialize`로 STA를 만든다. 플러그인 화면의 끌어 놓기, 클립보드, 파일 창 때문이다. UI 스레드는 파이프나 이벤트를 막고 기다리지 않는다. 기다릴 때는 `MsgWaitForMultipleObjectsEx`를 쓴다. WebView2로 그리는 플러그인은 메시지 펌프가 멈추면 함께 멈춘다 |
 | VST3 객체 | 생김새만 COM과 비슷하다. 등록된 COM 객체가 아니라서 STA가 호출을 다른 스레드로 넘겨 주지 않는다. 스레드 계약은 어댑터가 직접 지킨다 |
 | UI 스레드 | 생성, 상태, 컨트롤러, 창, `setActive`, `setupProcessing` |
 | 처리 스레드 | `process`, `setProcessing` |
@@ -996,7 +1000,7 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 - 호스트가 보낸 값과 CC로 바뀐 값은 처리 스레드가 적용한 뒤 `ControllerBoard`에 쓰고, UI 스레드가 `setParamNormalized`로 컨트롤러에도 알린다. `ControllerBoard`는 파라미터마다 최신 값만 초당 30번까지 읽는다.
 - 연동이 움직이는 파라미터는 들리는 값이 아니라 **기준값**을 컨트롤러에 알린다(4.7).
 - **움직이는 파라미터의 알림은 움직임을 걸러 낸다.** 플러그인이 내놓거나 다시 읽은 값이 이 블록이나 앞 블록에 넣은 값 가운데 하나와 0.001 안쪽으로 같으면 메아리로 보고, 번호를 붙이기 전에 버린다. 그 밖의 값은 프리셋을 바꾼 것처럼 플러그인이 정한 새 값이므로 그대로 기준값으로 알린다. 여기서는 움직임을 빼지 않는다. 거르지 않으면 움직인 값이 기준값이 된다.
-- `FlushParams`는 VST3에서 `numSamples`가 0인 `process`, CLAP에서 `flush()`다. 소리는 만들지 않고 파라미터만 적용한다.
+- `FlushParams`는 VST3에서 `numSamples`, `numInputs`, `numOutputs`가 모두 0인 `process`, CLAP에서 `flush()`다. 소리는 만들지 않고 파라미터만 적용한다.
 
 **오토메이션.** `IParamValueQueue`는 점 사이를 직선으로 잇고, 직전 블록의 마지막 값이 오프셋 -1에 있는 것으로 본다. 어댑터는 파라미터마다 직전 블록의 마지막 값 `prev`를 들고 있다.
 
@@ -1020,11 +1024,11 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 - 표에 없는 메시지는 버리고 "이 플러그인은 서스테인을 받지 않음"처럼 한 번 표시한다.
 - 같은 파라미터에 오토메이션과 CC가 겹치면 오토메이션 구간에서는 오토메이션이 이긴다.
 
-**`restartComponent`.** 어느 스레드에서 불려도 접수만 하고 바로 돌아온다. 실제 작업은 UI 스레드에서 한다.
+**`restartComponent`.** 어느 스레드에서 불려도 접수만 하고 바로 돌아온다. 실제 작업은 UI 스레드에서 한다. `CONFIGURED`에 이르기 전이나 상태를 복원하는 중에 온 것은 모았다가 끝난 뒤 한 번 처리한다.
 
 | 플래그 | 멈춤 필요 | 하는 일 |
 |---|---|---|
-| `kParamValuesChanged`, `kParamTitlesChanged` | X | 값과 이름을 다시 읽어 DAW에 알린다 |
+| `kParamValuesChanged`, `kParamTitlesChanged` | X | 값을 다시 읽어 DAW에 알린다. 뒤의 것은 이름뿐 아니라 기본값, `stepCount`, 플래그도 다시 읽는다 |
 | `kMidiCCAssignmentChanged` | X | 표를 새로 만들어 두 `process` 사이에 교체한다. 대상이 바뀐 칸에는 그때까지 받은 가장 큰 `cc_seq`를 적고 그 번호 이하의 CC는 적용하지 않는다. 다시 보낸 옛 CC가 새로 묶인 파라미터를 덮어쓰지 않게 한다 |
 | `kLatencyChanged` | O | `setActive` 끄고 켜기 → 지연 다시 읽기 → PDC 다시 계산(2단계부터) |
 | `kIoChanged` | O | `CONFIGURED` 전으로 되돌린 뒤 다시 협상 |
