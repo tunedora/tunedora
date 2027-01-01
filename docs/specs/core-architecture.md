@@ -34,6 +34,7 @@
 | | 처리 | `process`와 처리 스레드용 호출만 | MMCSS `Pro Audio` |
 | | 제어 | 파이프를 받아 UI 스레드로 전달 | 보통 |
 | `plugin-sandbox.exe --scan` | | 플러그인 파일 하나를 검사하고 끝난다. 30초가 넘으면 사용자에게 묻는다 `[측정]` | 보통 이하 |
+| `plugin-sandbox.exe --check` | | 개발할 때만 쓴다. 플러그인을 띄워 7장의 됨됨이를 보고 결과를 글로 낸다 | 보통 이하 |
 
 - 메인은 파이프 응답, 파일, AI 응답을 동기로 기다리지 않는다. 메인이 멈추면 화면의 정지 버튼도 멈추기 때문이다.
 - 그래도 메인이 멈춘 때를 위해, 미디의 All Sound Off(CC120)와 All Notes Off(CC123)는 오디오가 `MidiQueue`에서 바로 처리한다.
@@ -868,56 +869,66 @@ reason: None | Crashed | TimedOut | Failed | RestoreFailed | SkippedWhilePlaying
 | `gui` | 붙이는 창이 먼저다. 떠 있는 창만 되는 플러그인은 자기 창을 쓰게 하고 열기와 닫기만 맡는다. 이때 키보드 전달은 되지 않는다 | 3 |
 | `timer-support` | UI 스레드의 타이머로 부른다 | 3 |
 | `log`, `thread-check` | 기록과 스레드 확인 | 3 |
+| `track-info` | 채널의 이름과 색, 센드를 받는 인서트인지 마스터인지를 플러그인에 알린다 | 3 |
+| `param-indication` | 오토메이션이 걸린 노브를 플러그인 창에 알린다. **연동은 여기 싣지 않는다.** 남은 이름표 칸은 하드웨어 컨트롤러를 가리킨다고 적혀 있어서, 연동을 적으면 표준의 뜻을 바꾸게 된다 | 3 |
+| `remote-controls` | 플러그인이 고른 주된 노브. 노브를 보이는 자리마다 맨 앞에 둔다 | 3 |
+| `note-name`, `voice-info` | 패드와 건반의 이름, 한 음만 내는지 | 3 |
+| `gain-adjustment-metering` (초안) | 줄인 양. 마지막 샘플의 값 하나라서 곡의 자리는 호스트가 그 블록의 `EffectiveTime`으로 붙인다 | 3 |
+| `context-menu`, `param-hovered` (초안) | 플러그인 창의 노브에서 바로 연동을 건다 (4.7) | 3 |
+| `state-context` | 프리셋, 복제, 프로젝트 가운데 무엇 때문에 저장하는지 알린다. 그림자 인스턴스(6.4)는 복제다 | 3 |
+| `preset-discovery`, `preset-load` | 공장 프리셋의 이름, 설명, 불러오기 | 3 |
 | `thread-pool` | 내놓지 않는다. 플러그인이 스스로 처리한다 | 5단계 이후 검토 |
 | 그 밖 | `NULL`을 돌려준다. 오류가 아니다 | |
+
+초안 확장은 이름과 판이 바뀔 수 있다. 묻는 자리를 모듈 하나에 모으고, 없으면 그 기능만 빠진다.
+
+**VST3의 짝.** 어댑터가 아래를 위의 이름으로 바꿔 내민다.
+
+| CLAP | VST3 |
+|---|---|
+| `track-info` | `ChannelContext::IInfoListener` |
+| `note-name` | `IUnitInfo::getProgramPitchName`. 프로그램 목록에 딸린 함수라 그것과 함께 뒤로 미룬다(4.4) |
+| `gain-adjustment-metering` | `IParameterFunctionName`의 `Comp:GainReduction`이 가리키는 읽기 전용 파라미터. 블록 안의 자리가 함께 온다 |
+| `context-menu` | `IComponentHandler3` |
+| `param-hovered` | `IParameterFinder` |
+| `param-indication`, `remote-controls` | 짝이 없어 내놓지 않는다. 노브마다 "이어졌다"를 창에 알릴 길이 없으므로 우리 화면에 적는다 |
 
 ### 4.2 `com.tunedora.ai`
 
 ```c
 #define TD_EXT_AI "com.tunedora.ai/draft-1"   // 3단계에서 동결할 때 "com.tunedora.ai/1"로 바꾼다
 
-typedef struct td_ai_plugin_info {   // 1040바이트
-    uint32_t struct_size;
-    uint32_t role;                   // SYNTH, SAMPLER, EQ, DYNAMICS, ...
-    uint32_t flags;
-    uint32_t tag_count;              // 최대 16
-    char     tags[16][32];
-    char     summary[512];
-} td_ai_plugin_info_t;
-
-typedef struct td_ai_param_info {    // 304바이트
+typedef struct td_param_meaning {    // 72바이트
     uint32_t struct_size;
     clap_id  param_id;
-    uint32_t unit;                   // NONE, HZ, DB, MS, PERCENT, SEMITONE, RATIO, ENUM
+    uint32_t kind;                   // 무슨 노브인가. THRESHOLD, RATIO, ATTACK, RELEASE, CUTOFF, MIX, OUTPUT, SC_LISTEN, ...
+    uint32_t unit;                   // NONE, HZ, DB, MS, PERCENT, SEMITONE, CENT, OCTAVE, RATIO, BEAT, LUFS, ENUM
     uint32_t curve;                  // LINEAR, LOG, EXP, STEPPED
+    uint32_t motion;                 // 계속 움직이면: SMOOTH, CLICKS, HEAVY, CHANGES_LATENCY
+    uint32_t flags;                  // NO_EFFECT, INTERNAL, RISKY_LOUD
+    clap_id  active_param;           // 이 노브가 아래 범위일 때만 들린다. 늘 들리면 CLAP_INVALID_ID
+    double   active_min;
+    double   active_max;
     double   useful_min;             // 음악적으로 쓸 만한 범위. CLAP params의 값과 같은 단위
     double   useful_max;
-    int8_t   axis[8];                // -2..+2, 올렸을 때의 변화
-    uint32_t flags;                  // NO_AXIS, INTERNAL, RISKY_LOUD
-    uint32_t reserved;
-    char     raises[256];            // 올리면 소리가 어떻게 변하는지
-} td_ai_param_info_t;
-
-typedef struct td_ai_preset_info {   // 648바이트
-    uint32_t struct_size;
-    uint32_t reserved;
-    char     load_key[256];
-    char     name[128];
-    char     summary[256];
-} td_ai_preset_info_t;
+    int8_t   effect[8];              // -2..+2, 올렸을 때의 변화
+} td_param_meaning_t;
 
 typedef struct td_plugin_ai {        // 전부 [main-thread]
-    bool     (CLAP_ABI *get_plugin_info)(const clap_plugin_t*, const char *lang, td_ai_plugin_info_t*);
-    bool     (CLAP_ABI *get_param_info)(const clap_plugin_t*, clap_id, const char *lang, td_ai_param_info_t*);
-    uint32_t (CLAP_ABI *preset_count)(const clap_plugin_t*);
-    bool     (CLAP_ABI *get_preset_info)(const clap_plugin_t*, uint32_t, const char *lang, td_ai_preset_info_t*);
+    // 플러그인 전체의 성질. REPEATABLE, SIBLINGS, SINGLE. 0이면 모르는 것이다
+    uint32_t (CLAP_ABI *get_traits)(const clap_plugin_t*);
+    bool (CLAP_ABI *get_param_meaning)(const clap_plugin_t*, clap_id, td_param_meaning_t*);
+    // 올리면 소리가 어떻게 변하는지. param_id가 CLAP_INVALID_ID면 플러그인의 한 줄 소개
+    bool (CLAP_ABI *get_text)(const clap_plugin_t*, clap_id, const char *lang, char *out, uint32_t out_size);
 } td_plugin_ai_t;
 ```
 
-- `axis` 순서: 밝기, 음량, 두께, 거칢, 공간감, 폭, 어택, 움직임.
-- 문자열은 UTF-8, NUL 종료이고 호스트가 준 구조체로 복사한다. 포인터를 주고받지 않으므로 수명 문제가 없다.
+- **표준에 있는 것은 다시 두지 않는다.** 갈래와 꼬리표는 서술자의 `features`, 영어 소개는 `description`, 범위와 기본값은 `params`, 프리셋의 설명은 `preset-discovery`, 주된 노브는 `remote-controls`에 있다.
+- `effect` 순서: 음량, 밝기, 길이, 어택, 폭, 배음, 음높이, 빈칸. **잴 수 있는 것만 둔다.** "두께"나 "거칢"은 맞는지 검사할 수 없고, 소리를 낱말 하나로 뭉뚱그리지 않기로 한 것과도 어긋난다.
+- `kind`의 `SC_LISTEN`은 외부 입력을 듣게 하는 안쪽 스위치다. 이때 `useful` 범위는 외부를 듣는 값의 범위이고, 켤 때는 `useful_min`을 넣는다. 사이드체인을 고르는 명령이 켜고, 지우면 되돌린다(5.4).
+- `get_traits`의 `REPEATABLE`은 같은 입력에 같은 소리를 낸다, `SIBLINGS`는 다른 인스턴스와 말을 주고받는다, `SINGLE`은 둘째를 띄울 수 없다는 뜻이다. 그림자를 띄울지, 미리 그린 그림을 믿을지 정할 때 쓴다. 둘 다 원본을 띄운 뒤의 일이라 그때 읽어도 늦지 않다.
+- 문자열은 UTF-8, NUL 종료이고 호스트가 준 버퍼로 복사한다. 포인터를 주고받지 않으므로 수명 문제가 없다.
 - `lang`은 `"en"`, `"ko"` 같은 태그다. 없는 언어면 영어로 채운다.
-- 범위와 기본값은 CLAP `params`에 있으므로 여기 다시 두지 않는다.
 - 호스트는 플러그인을 읽어 들일 때 한 번 부르고 결과를 캐시한다. 파라미터 목록이 바뀌는 `params.rescan`을 받으면 다시 부른다. 처리 중에는 부르지 않는다.
 
 **동결 전.** 개발과 시험 기간에는 `com.tunedora.ai/draft-1`만 쓴다. 크기와 뜻이 바뀔 수 있고, 바뀌면 `draft-2`로 올린다. 내장 1종으로 "요청 → 제안"을 시험한 뒤 필드를 동결하면서 `com.tunedora.ai/1`로 승격한다. 그 뒤 호스트는 draft를 묻지 않는다. 시험판으로 만든 플러그인이 정식 `/1`로 오인되지 않는다.
@@ -937,20 +948,22 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 
 | 항목 | 내장 7종 | 템플릿으로 만든 플러그인 | 그 밖의 CLAP과 VST3 |
 |---|---|---|---|
-| `role`, `unit`, `curve` | 필수 | 필수. `sdk`가 파라미터 타입에서 채운다 | 없어도 됨 |
-| `summary`, `raises` (영어) | 필수 | 없으면 경고 | 없어도 됨 |
-| `axis`, `useful` 범위 | 필수. 해당 없으면 `NO_AXIS` | 선택. 범위의 기본값은 전체 범위 | 없어도 됨 |
-| 한국어, 프리셋 설명 | 선택 | 선택 | 없어도 됨 |
+| `kind`, `unit`, `curve` | 필수 | 필수. `sdk`가 파라미터 타입에서 채운다 | 없어도 됨 |
+| 노브마다의 설명 (영어) | 필수 | 없으면 경고 | 없어도 됨 |
+| `effect`, `useful` 범위 | 필수. 해당 없으면 `NO_EFFECT` | 선택. 범위의 기본값은 전체 범위 | 없어도 됨 |
+| `active_*`, `motion` | 필수 | 선택. 기본값은 늘 들리고 매끄러운 것 | 없어도 됨 |
+| 한국어 | 선택 | 선택 | 없어도 됨 |
 
 - 음색과 무관한 파라미터는 `INTERNAL`을 붙이면 설명을 쓰지 않아도 된다.
 - 내장과 템플릿은 같은 검사(`xtask check-ai`)를 쓴다. 내장은 `--strict`로 돌려 경고도 실패로 본다.
-- 이름을 그대로 복사한 `raises`는 없는 것으로 본다.
+- 이름을 그대로 복사한 설명은 없는 것으로 본다.
 
 **추정 캐시.** 빈 항목은 DAW가 채운다.
 
 - 순서: 이름과 단위 문자열을 사전 규칙으로 맞춰 본다. AI가 켜져 있고 사용자가 이 용도의 전송에 동의했으면(6.6) 못 찾은 것만 한 번 물어본다. 결과를 캐시하고 다시 묻지 않는다.
 - 키: 형식, 클래스 UID(CLAP은 플러그인 ID), 파라미터 ID. 플러그인 버전은 키가 아니라 속성이다. 업데이트 뒤 이름이나 단위가 달라진 항목만 "확인 필요"로 바꾼다.
 - 우선순위: `User`(지금 사용자의 보완) > `Plugin`(플러그인 제공) > `Project`(프로젝트 파일에 실려 온 보완) > `Estimated`(추정). 출처를 항목마다 남기고 AI에게도 보낸다.
+- **재 본 값(`Measured`)은 캐시에 넣지 않는다.** 그림자 인스턴스(6.4)에서 노브를 조금 올리고 내려 `effect`만 잰 것이다. 음량은 dB, 밝기는 옥타브로 적는다. 그때의 상태에서만 맞으므로 인스턴스마다 지금 상태의 것만 메모리에 두고 상태가 바뀌면 버린다. `effect`를 쓸 때는 화면에서도 AI에게도 `User` 다음으로 앞선다. 플러그인이 적은 방향과 달라도 잰 것을 쓰고 출처를 남긴다. 자동 권한(6.1)의 근거로는 쓰지 않는다. 밖으로 보내는 것이 없어 AI를 꺼도 잴 수 있다. 그림자와 함께 5단계에 만든다. 노브 하나를 재는 시간은 `[측정]`.
 - 저장: `%APPDATA%\Tunedora\semantics\`의 JSON. 프로젝트에는 그 곡이 쓴 파라미터의 사용자 보완분만 복사한다.
 - **프로젝트 파일에 실려 온 보완은 `User`가 아니라 `Project`다.** 남이 쓴 것일 수 있어 지금 사용자가 확인하기 전에는 자동 권한(6.1)에서 제외한다. 확인한 항목만 앱 쪽 저장소에 `User`로 옮긴다. 확인했다는 사실은 프로젝트 파일에 적지 않는다.
 
@@ -1102,7 +1115,7 @@ pub static clap_entry: clap_plugin_entry = ENTRY;
 
 마지막 줄은 어느 호스트도 만질 수 없다. 화면에 이유를 적는다. 그 플러그인의 매크로에 묶어 두면 매크로를 이을 수 있다.
 
-**노브 집기.** 파라미터가 수천 개인 플러그인에서 이름으로 찾게 하지 않는다. "연동"을 누르고 플러그인 창에서 노브를 만지면 `performEdit`(CLAP은 출력 이벤트)로 온 ID가 대상이 된다. 마지막으로 만진 노브는 늘 보여 준다. 집으려고 만진 값은 편집으로 치지 않고 되돌린다.
+**노브 집기.** 파라미터가 수천 개인 플러그인에서 이름으로 찾게 하지 않는다. "연동"을 누르고 플러그인 창에서 노브를 만지면 `performEdit`(CLAP은 출력 이벤트)로 온 ID가 대상이 된다. 마지막으로 만진 노브는 늘 보여 준다. 집으려고 만진 값은 편집으로 치지 않고 되돌린다. `param-hovered`나 `context-menu`(4.1)를 내놓은 플러그인은 만지지 않고도 집는다. 창에서 만졌는데 아무것도 오지 않으면 플러그인 안에서 먼저 켜야 한다고 알린다. 노브마다 자동화를 켜야 번호가 생기는 플러그인이 있다.
 
 **값을 보내는 방식**
 
@@ -1264,6 +1277,7 @@ struct Link {
     source: LinkSource,
     curve: Option<CurveId>,                 // Beat와 Notes는 반드시 있다
     targets: Arc<[LinkTarget]>,
+    made: Option<Made>,                     // 만든 기록 (5.5)
 }
 enum LinkSource {
     Beat  { cycle: Length, shift: f32, lead_ms: f32 },
@@ -1276,7 +1290,7 @@ enum LinkSource {
 struct LinkTarget { id: TargetId, param: ParamTarget, depth: f32, curve: Option<CurveId>, smooth_ms: f32, on: bool }
 struct SoundTap { from: TapFrom, at: TapAt }   // 채널이나 인서트 / 페이더 앞이나 뒤
 enum Length { Beats(Ratio), Ms(f32) }          // 셋잇단과 점음표는 비율로 적는다
-struct Curve { name: Arc<str>, points: Arc<[CurvePoint]> }   // 점: 자리, 값, 다음 점까지의 모양과 휨
+struct Curve { name: Arc<str>, points: Arc<[CurvePoint]>, made: Option<Made> }   // 점: 자리, 값, 다음 점까지의 모양과 휨
 ```
 
 - 원천 하나에 대상이 여럿이고, 대상 하나에 원천이 여럿일 수 있다. 대상마다 깊이와 방향이 따로고, 원하면 커브도 따로 쓴다.
@@ -1291,13 +1305,19 @@ struct Curve { name: Arc<str>, points: Arc<[CurvePoint]> }   // 점: 자리, 값
 struct MixerInsert { slots: Arc<[InsertSlot]>, out: Option<InsertId>, sends: Arc<[Send]>, .. }
 struct InsertSlot {
     id: SlotId, plugin: PluginId, on: bool, mix: f32,
-    sidechain: Option<SoundTap>,            // 이 이펙트가 듣는 소리
+    sidechain: Option<Sidechain>,           // 이 이펙트가 듣는 소리
     notes: Arc<[ChannelId]>,                // 이 이펙트가 받는 노트. 비어 있으면 받지 않는다
 }
+struct Sidechain { from: SoundTap, listen: Option<(ParamId, f64)> }   // 함께 켠 안쪽 스위치와 켜기 전의 값
 struct Channel { out: Option<InsertId>, .. }   // None이면 어디로도 보내지 않는다
 ```
 
 - **사이드체인은 듣는 슬롯이 고른다.** 보내는 쪽에서 따로 길을 내지 않는다. 한 인서트의 두 이펙트가 서로 다른 소리를 들을 수 있다. 화면의 "130번을 50번에 들려주기"는 이 칸을 채우는 것이다.
+- **길을 이어도 안 듣는 플러그인이 있다.** 외부 입력을 켜는 스위치가 안쪽에 따로 있기 때문이다. `kind`가 `SC_LISTEN`인 파라미터(4.2)를 알면 원천을 고르는 명령이 길과 스위치를 함께 바꾼다. 명령이 하나라서 제안을 항목별로 받아도 갈라지지 않는다.
+  - 켜기 전의 값을 `listen`에 적는다. 원천을 없애면 그 값으로 되돌린다. 켜 둔 채 입력만 끊으면 무음을 듣고 누르지 않는 플러그인이 있다. 그 사이에 사람이 그 스위치를 만졌으면 되돌리지 않는다.
+  - 외부 플러그인의 `kind`는 대개 모른다. 그때는 듣는 입력의 소리를 따라 변하는 것이 없으면 안 듣고 있다고 알린다. 사용자가 플러그인 창에서 켜면 그 노브와 켠 값을 그 플러그인의 `SC_LISTEN`으로 기억한다(`User`). 추정 캐시가 없어도 되므로 사이드체인과 같은 단계에서 만든다.
+  - 사람이 켠 스위치는 원천을 없애도 저절로 끄지 않는다. 대신 아직 외부를 듣고 있다고 알리고, 한 번에 끄는 단추를 준다.
+  - 내장 리미터와 컴프레서도 이 스위치를 파라미터로 내놓는다. 기본값은 지나가는 소리를 듣는 것이다. CLAP의 오디오 포트는 처음에 켜져 있어서, 스위치가 없으면 다른 호스트에서 무음을 듣고 아무것도 누르지 않는다.
 - 이펙트로 가는 노트는 그 이펙트의 `EffectiveTime`에 맞춘다. 노트 입력이 있다고 알린 이펙트에만 고르는 자리를 보인다.
 - 어디로도 보내지 않는 채널도 계산한다. 사이드체인, 크기 연동, 노트의 원천으로 쓰기 때문이다. 들리지 않는 킥이 이것이다.
 
@@ -1312,7 +1332,7 @@ struct Channel { out: Option<InsertId>, .. }   // None이면 어디로도 보내
 | 대상을 삭제 | 연동에서 그 대상만 뺀다 |
 | 원천을 삭제 | 연동은 커브와 대상을 지닌 채 "원천 없음"으로 남고 움직임은 0이다. 새 원천을 고르면 이어진다. `sidechain`과 `notes`는 비운다 |
 
-모두 그 명령의 트랜잭션에 들어 undo 한 번으로 돌아온다.
+사이드체인을 비울 때는 `listen`에 적어 둔 스위치도 되돌린다. 모두 그 명령의 트랜잭션에 들어 undo 한 번으로 돌아온다.
 
 **연결 보기.** 무엇이 무엇을 움직이는지는 저장하지 않고 `Project`에서 뽑는다. 라우팅, 사이드체인, 노트의 길, 연동, 오토메이션을 모두 담는다.
 
@@ -1349,11 +1369,15 @@ fn sound_path(&Project, ChannelId) -> Vec<Wire>;      // 마스터까지 가는 
 |---|---|
 | 노트 | 시작, 길이, 음, 세기, 뗄 때 세기, 끔, 퀀타이즈 전의 시작, 미세 음정, 팬, 확률, 반복(횟수, 세기 경사, 쏠림, 음 경사), 슬라이드, 노트별 커브 |
 | 채널 | 음량, 팬, 음높이, 스윙 배수, 밀기, 음소거, 솔로, 서로 끊는 묶음, `out` |
-| 샘플러 | 층마다 샘플, 시작과 끝, 페이드, 극성, 밀기, 튜닝, 음량과 피치 커브, 늘이는 방식 |
-| 패턴 | 채널마다 길이와 반복, 변형 여러 벌과 지금 쓰는 것, 대상마다의 오토메이션 |
-| 클립 | 오토메이션은 대상과 커브. 패턴과 오디오는 안쪽 시작점, 길이, 음 이동, 세기, 끔, 쓰는 변형. 오디오는 게인, 페이드, 반음, 늘이는 방식, 거꾸로 |
+| 샘플러 | 층마다 샘플, 시작과 끝, 페이드, 극성, 밀기, 튜닝, 음량과 피치 커브, 늘이는 방식, 만든 기록 |
+| 패턴 | 채널마다 길이와 반복, 변형 여러 벌과 지금 쓰는 것, 대상마다의 오토메이션, 만든 기록 |
+| 클립 | 오토메이션은 대상과 커브. 패턴과 오디오는 안쪽 시작점, 길이, 음 이동, 세기, 끔, 쓰는 변형, 쉬는 채널, 끝을 넘는 노트를 다루는 법. 오디오는 게인, 페이드, 반음, 늘이는 방식, 거꾸로. 모두에 만든 기록 |
 | 곡 | 템포, 박자표, 마커, 전체 스윙, 스케일, 이름 붙은 버전 |
 
+- **쉬는 채널**은 그 클립의 그 구간에서만 울리지 않는 채널이다(채널, 시작, 길이). 패턴은 그대로다. 곡을 길게 깔고 빼 나갈 때 빼는 단위는 "이 구간의 이 소리"인데, 패턴 하나에 여러 소리가 들면 클립을 끄는 것으로는 안 된다. 자리는 클립 안쪽의 틱으로 적어 클립을 옮기면 따라간다.
+- **후보는 `Project`에 두지 않는다.** 고르기 전의 후보는 제안이다(6.1). 버리기 아까운 것은 패턴의 변형으로 남긴다.
+- **만든 기록**은 누가 만들었는지(사람, 규칙의 이름과 씨앗, 이 PC에서 돈 모델, 밖의 서비스)와 그 뒤에 사람이 고친 횟수다. 패턴, 클립, 커브, 연동, 샘플러의 층에 붙고 비어 있을 수 있다. 곡에서 모아 뽑을 수 있어야 한다. undo 항목의 `origin`만으로는 저장한 뒤에 남지 않는다.
+- **클립의 끝을 넘는 노트**는 끝에서 끊는 것이 기본이다. 보이는 끝에서 노트도 끝난다. 릴리스는 남는다. `이어 울리기`를 고르면 제 길이만큼 간다.
 - **스윙은 노트를 옮기지 않는다.** 전체 양 × 채널의 배수를 재생할 때 건다.
 - 노트 대부분은 앞의 다섯 칸만 쓴다. 나머지는 값이 있는 노트만 따로 든다. 10만 노트에서도 가볍다.
 - 읽을 때 모르는 칸을 만나면 버리지 않고 그대로 다시 쓴다. 옛 판으로 열었다 저장해도 새 칸이 사라지지 않는다.
@@ -1398,16 +1422,18 @@ impl Executor {
     pub fn commit(&mut self, _: &UserToken, tx: Transaction) -> Result<Rev, CommandError>;
 }
 impl Gate {
-    /// 사용자가 고른 명령만 다시 검증하고 적용한다
-    pub fn approve(&mut self, _: &UserToken, id: ProposalId, picked: &[usize]) -> Result<Rev, ProposalError>;
+    /// 사용자가 고른 후보에서 고른 명령만 다시 검증하고 적용한다
+    pub fn approve(&mut self, _: &UserToken, id: ProposalId, choice: usize, picked: &[usize]) -> Result<Rev, ProposalError>;
 }
 /// ai가 받는 전부
 impl AiHandle {
     pub fn read(&self) -> ProjectView;
-    pub fn propose(&self, tx: Transaction) -> Result<ProposalOutcome, ProposalError>;    // Gate로 간다
+    /// 서로 바꿔 쓸 수 있는 후보들. 하나여도 된다. Gate로 간다
+    pub fn propose(&self, candidates: Vec<Transaction>) -> Result<ProposalOutcome, ProposalError>;
 }
 pub enum ProposalOutcome {
-    Pending(ProposalId),       // 사용자의 승인을 기다린다
+    /// 사용자의 승인을 기다린다. dropped는 걸려서 빠진 후보의 번호와 이유다
+    Pending { id: ProposalId, dropped: Vec<(usize, ProposalError)> },
     Applied { rev: Rev },      // 자동 권한으로 이미 적용했다
 }
 ```
@@ -1415,6 +1441,9 @@ pub enum ProposalOutcome {
 - `UserToken::issue`는 `ai`에서도 보이는 공개 함수다. 그래서 두 번째 호출은 항상 `None`이고, `xtask check-deps`가 `apps/daw` 밖의 사용을 실패로 본다.
 - `Transaction.origin`은 부르는 쪽이 채운 값을 믿지 않는다. `Gate`는 항상 `Ai { request_id }`를, `commit`은 항상 `User`를 덮어쓴다.
 - `propose`가 성공하면 AI는 `Pending`과 `Applied`로 "승인을 기다리는 중"과 "이미 적용됨"을 구분한다. 승인이 필요한 명령이 하나라도 든 트랜잭션은 나누지 않고 전체가 `Pending`이다.
+- **제안 하나에 후보가 여럿일 수 있다.** 후보마다 트랜잭션 하나다. `Gate`는 하나씩 검증해 걸린 후보만 뺀다. 번호는 낸 차례 그대로이고 `choice`도 이 번호다. 빠진 번호는 비워 둔다. 모두 걸리면 `ProposalError`다. 둘 이상 냈으면 자동 권한이어도 `Pending`이다. 고르는 것은 사람이다. 적용되는 것은 하나라서 undo도 한 번이다.
+- 잠근 채널과 구간은 요청에 함께 적는다. 그것을 바꾸는 명령이 든 후보를 빼는 일은 `command`의 함수 하나가 한다.
+- 규칙이 뽑은 후보(구간에서 덜어내기, 끝마디 바꾸기)도 같은 모양이고 같은 함수로 잠금을 본다. `ai`와 `Gate`를 거치지 않으므로 AI를 꺼도 되고, 사람이 고르면 `commit`으로 적용한다.
 - `ProposalError`는 걸린 단계, 명령 번호, 이유를 담는다. AI가 이유를 보고 스스로 고쳐 다시 내는 것은 요청당 2번까지다. 그래도 안 되면 사용자에게 이유를 보여 준다.
 
 `Gate`는 이 순서로 본다. 하나라도 걸리면 적용하지 않고 이유를 돌려준다.
@@ -1429,7 +1458,7 @@ pub enum ProposalOutcome {
 |---|---|---|---|
 | 곡과 플러그인 정보 조회 | O | O | O |
 | 선택한 패턴의 노트 추가와 수정 | X | 승인 | O |
-| 새 패턴 만들기, 클립 추가 | X | 승인 | O |
+| 새 패턴 만들기, 클립 추가, 쉬는 채널 | X | 승인 | O |
 | `useful` 범위 안의 파라미터 | X | 승인 | O. 출처가 `User`이거나 내장 플러그인일 때만 |
 | `RISKY_LOUD` 파라미터 | X | 승인 | 승인 |
 | 의미의 출처가 `Estimated`나 `Project`뿐인 파라미터 | X | 승인 | 승인 |
@@ -1441,7 +1470,7 @@ pub enum ProposalOutcome {
 | 파일, 내보내기, 권한 변경 | X | X | X |
 
 - 한 명령이 여러 줄에 해당하면 가장 엄한 줄을 따른다. `RISKY_LOUD`는 출처가 `Project`나 `Estimated`여도 지킨다. 제한을 푸는 근거로는 쓰지 않지만 더 조심하는 근거로는 쓴다.
-- `command`는 `plugin/host`를 모른다. 신뢰도와 의미 출처는 `apps/daw`가 조립할 때 넣어 준 읽기 전용 조회로 본다.
+- `command`는 `plugin/host`를 모른다. 신뢰도와 노브의 뜻(출처, `kind`, `useful` 범위)은 `apps/daw`가 조립할 때 넣어 준 읽기 전용 조회로 본다.
 - **연동을 거쳐 움직이는 것까지 본다.** `SetParam`의 대상이 어떤 연동의 원천이거나 연동의 값이면, `moved_by`로 닿는 모든 노브의 줄 가운데 가장 엄한 줄을 따른다. 음량에 닿으면 누적 +6dB에도 센다. 이것이 없으면 AI가 자동 권한이 있는 내장 노브로 `RISKY_LOUD` 파라미터나 음량을 승인 없이 움직일 수 있다.
 - 표에 해당하는 줄이 없으면 승인을 받는다. `useful` 범위를 벗어난 값과, 출처가 `Plugin`인 외부 플러그인의 파라미터가 여기 든다.
 - 자동의 상한은 요청당 명령 200개, 노트 2000개다 `[측정]`. 한 요청이 `propose`를 여러 번 불러도 `request_id`로 묶어 이어서 센다. undo도 그 요청이 이어서 낸 트랜잭션을 한 번으로 합친다. **사이에 사람의 편집이 끼면 거기서 묶음을 끊는다.** 합치면 undo가 `before` 루트로 돌아가면서 사람의 편집까지 지운다.
@@ -1466,7 +1495,7 @@ pub enum ProposalOutcome {
 | | 추가 조회 예비 몫 | 2,000 | 남은 몫에 맞춰 자르고 뒤가 있으면 쪽 번호를 알린다 |
 
 - 고정된 시스템 지시문과 명령 스키마는 이 상한에 들지 않는다. 따로 4,000토큰 이하로 유지한다 `[측정]`. 비용 추정(6.6)에는 둘 다 넣는다.
-- 파라미터 순위: 선택한 플러그인 > 요청과 `axis`가 맞는 것 > 사용자가 보완한 것 > 최근에 만진 것.
+- 파라미터 순위: 선택한 플러그인 > 요청과 `effect`가 맞는 것 > 사용자가 보완한 것 > 최근에 만진 것.
 - 전체가 넘치면 4 → 3 → 2 → 1 순서로 줄인다. 1번만으로도 넘치면 보내지 않고 범위를 좁혀 달라고 묻는다.
 - 뺀 것은 `omitted: { channels: 38, params: 1960 }`처럼 알린다. AI가 일부를 전부로 착각하지 않게 한다.
 - 추가 조회는 `get_pattern(id, 마디 범위)`, `search_params(검색어, 개수)`, `list_channels(쪽)`, `get_wiring(대상)`, `convert_param(파라미터, 표시 문자열)`이다. 요청당 8번까지다 `[측정]`. 예비 몫을 쓰고, 기본 요약이 남긴 몫이 있으면 그것도 쓴다.
@@ -1485,7 +1514,34 @@ pub enum ProposalOutcome {
 
 ### 6.4 미리 듣기
 
-**원본 인스턴스에는 노트도 파라미터도 보내지 않는다.** 값을 보냈다가 되돌리는 방식은 플러그인 내부 상태를 바꿀 수 있어 두지 않는다.
+후보가 무엇을 바꾸는지에 따라 듣는 법이 다르다.
+
+**바꿔 끼우기.** 곡을 튼 채 원본에서 듣는다. 아래 둘을 모두 만족할 때다.
+
+1. 명령이 패턴, 노트, 클립, 쉬는 채널, 커브를 만들거나 바꾸거나 지우는 것과, 오토메이션이나 박자·노트 연동을 새로 만들거나 지우는 것뿐이다. 있던 연동을 고칠 때는 지우고 새로 만든다. 명령을 분류하는 `match`에는 `_`를 쓰지 않는다.
+2. **새로 움직이게 되는 플러그인 노브가 없다.** 원래 곡과 후보를 얹은 사본에서 움직이는 플러그인 노브를 연결 보기(5.4)로 뽑아 견준다. 이미 움직이던 노브가 노트를 따라 다르게 움직이는 것은 괜찮다.
+
+**그림자.** 그 밖의 모두다. 플러그인의 값과 상태, 이미 있는 값(음량, 깊이), 라우팅, 사이드체인, 추가와 교체, 소리의 크기를 듣는 연동, 움직이지 않던 플러그인 노브에 거는 오토메이션과 연동이 여기 든다. 하나라도 섞여 있으면 이쪽이다.
+
+노트를 바꿔도 플러그인의 기준값과 상태는 그대로다. LFO와 테일은 조금 달라지지만 사람이 클립을 바꿔 가며 들을 때와 같다. 움직이지 않던 노브는 다르다. VST3에는 기준값과 움직임을 더한 값 하나가 들어가서(4.7), 듣다가 그만두면 값을 보냈다가 되돌리는 일이 된다. 내장 샘플러의 샘플을 넘겨 듣는 길은 브라우저의 미리 듣기와 함께 정한다.
+
+**둘 다 지키는 것**
+
+- **듣기는 사람이 시작하고 사람이 넘긴다.** AI는 후보를 내놓기만 한다.
+- `Project`와 undo는 적용할 때까지 그대로다. 저장, 자동 저장, 내보내기는 언제나 `Project`로 한다.
+- 듣는 중에 편집하거나 undo를 누르면 미리 듣기를 먼저 그만두고, 그다음에 적용한다.
+
+**바꿔 끼우기의 규칙**
+
+- 메인은 `Project`에 후보를 얹은 사본을 만들어 들고 있는다. 듣는 동안 스냅숏도, 화면의 연결 보기도 이 사본에서 뽑는다. 2.2에서 메인이 들고 있는 "마지막 `Project`"의 자리에도 이것이 들어간다. 그만두면 `Project`로 돌아간다.
+- 후보가 만드는 것의 ID는 후보끼리 겹치지 않게 이어서 매긴다. 같은 번호를 쓰면 앞 후보의 긴 노트가 다음 후보에서도 출처가 있는 것으로 보여 계속 울린다.
+- 적용할 때 `base_rev`가 그대로고 명령을 모두 골랐으면 그 사본이 그대로 새 `Project`가 된다. ID가 같아서 울리던 노트가 끊기지 않는다.
+- 바뀌는 때와 이어지는 노트는 2.4의 규칙 그대로다. 묶음을 꺼낸 블록에서 바뀌고, 출처가 없어진 노트만 끈다. 후보가 건드리지 않은 노트는 이어진다.
+- 그래프는 바뀌지 않는다. 1번에는 노드나 지연을 바꾸는 명령이 없다.
+
+**그림자의 규칙.** 여기부터 끝까지다. 후보 때문에 원본 인스턴스에 노트나 파라미터를 더 보내지 않는다. 값을 보냈다가 되돌리는 방식은 플러그인 내부 상태를 바꿀 수 있어 두지 않는다.
+
+**후보가 여럿이면** 그림자(B)는 한 벌을 돌려 쓴다. 넘길 때마다 시작 상태를 다시 복원하고 그 후보를 얹는다. 앞 후보가 남지 않게 하려는 것이다. 예산과 준비 시간은 후보들이 쓰는 플러그인을 합친 한 벌로 셈한다. 다시 복원하는 시간은 `[측정]`.
 
 **격리 대상.** 제안이 바꾸는 노드와, 그 때문에 입력이 달라지는 모든 후속 노드다. 소리의 길만이 아니라 연동의 대상, 사이드체인을 듣는 슬롯, 노트를 받는 이펙트까지 따라간다. 노트만 바꿔도 악기와 그 뒤 이펙트의 LFO, 보이스, 테일이 달라지기 때문이다. 마스터까지 내려가므로 마스터에 외부 플러그인이 있으면 대개 포함된다. 내장은 새 `NodeRuntime`을, 외부는 **그림자 인스턴스**(새 샌드박스)를 만든다.
 
@@ -1506,8 +1562,6 @@ Idle → Planning → Preparing(그림자 로드 또는 렌더) → Ready ⇄ Pl
 - **시작 상태:** 그림자에는 `last_good`을 복원한다. 재생 중이고 `last_good`이 `Exact`가 아니면, 멈추고 캡처할지 사용자에게 묻는다. 몰래 `getState`를 부르지 않는다.
 - **차이 표시:** 그림자에는 앞서 울리던 테일과 LFO 위상이 없다. 화면에 "시작 부분이 다를 수 있음"을 표시한다.
 - **승인:** 트랜잭션을 일반 경로로 적용하고 그림자는 버린다. 그림자를 원본으로 승격하지 않는다. 그 사이의 편집, 상태, 노트를 맞추는 일이 다시 적용하는 것보다 위험하다.
-- **듣는 중 편집:** 미리 듣기를 먼저 끝내고 원본에 편집을 적용한다.
-- **듣는 중 저장:** 항상 원본을 저장한다.
 
 ### 6.5 AI가 꺼져 있을 때
 
@@ -1551,4 +1605,7 @@ Idle → Planning → Preparing(그림자 로드 또는 렌더) → Ready ⇄ Pl
 | `sdk` 상태 | 옛 버전 상태 파일을 모아 두고 읽기 시험. `retired` ID 겹침은 컴파일 오류 |
 | AI 권한 | 모든 `Command` × 권한 3단계 표 시험, 누적 +6dB 시험, `UserToken` 두 번째 발급 실패 시험, 지시문을 심은 플러그인 이름 시험, 보완 정보를 심은 프로젝트 시험, `ExternalUncaptured` 플러그인이 승인으로 내려가는지 시험, 연동을 거쳐 음량과 `RISKY_LOUD`에 닿는 값이 승인으로 내려가는지 시험 |
 | 외부 전송 | 동의 전 네트워크 호출 0회 확인 |
-| 미리 듣기 | 미리 듣기 전후 원본이 받은 이벤트 기록이 미리 듣기 없이 재생한 것과 같은지 비교 |
+| 미리 듣기 | 그림자: 앞뒤로 원본이 받은 이벤트 기록이 미리 듣기 없이 재생한 것과 같은지 비교. 바꿔 끼우기: 원래 곡에서 움직이지 않던 파라미터의 이벤트를 원본이 받은 횟수가 0인지, 기준값이 그대로인지, 그만두면 `Project`와 저장한 곡이 처음과 같은지, 듣는 중에 내보낸 소리에 후보가 들어가지 않는지, 후보를 100번 넘기는 동안 걸린 노트와 클릭이 0개인지. 킥 크기로 세럼의 컷오프를 움직이는 곡(5.4의 예)에서도 본다. 모든 `Command`가 둘 가운데 하나로 나뉘는지 |
+| 쉬는 채널과 후보 | 클립을 옮기고, 자르고, 복사해도 쉬는 자리가 노트와 함께 움직이는지. 잠근 채널과 구간을 바꾸는 후보가 AI의 길과 규칙의 길에서 모두 빠지는지. 빠진 후보가 있을 때 고른 번호의 것이 적용되는지 |
+| 사이드체인의 안쪽 스위치 | 고르고, 바꾸고, 없애고, 원천을 지웠을 때 스위치가 맞는 값인지. undo 한 번으로 길과 스위치가 함께 돌아오는지 |
+| 플러그인의 됨됨이 | `plugin-sandbox --check`가 본다. `xtask check-plugin`은 그것을 띄워 결과를 표로 보일 뿐이라 의존이 늘지 않는다. 이름이 비거나 번호뿐인 비율, 단위가 있는 비율, 상태를 새 인스턴스에 넣었을 때의 값, 다른 프로세스에 둘째 인스턴스가 뜨는지, 창 없이 소리가 나는지, 두 번 돌린 차이, 창을 열었을 때 스스로 보낸 편집의 수, 사이드체인에 반응하는지. 점수를 매기지 않고 빠진 것의 이름으로 적는다 |
