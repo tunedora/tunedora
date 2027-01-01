@@ -899,7 +899,7 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 
 ### 4.3 설명을 쓰는 부담
 
-| 항목 | 내장 6종 | 템플릿으로 만든 플러그인 | 그 밖의 CLAP과 VST3 |
+| 항목 | 내장 7종 | 템플릿으로 만든 플러그인 | 그 밖의 CLAP과 VST3 |
 |---|---|---|---|
 | `role`, `unit`, `curve` | 필수 | 필수. `sdk`가 파라미터 타입에서 채운다 | 없어도 됨 |
 | `summary`, `raises` (영어) | 필수 | 없으면 경고 | 없어도 됨 |
@@ -1013,9 +1013,9 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 
 **범위.** x64, 32비트 float. 노트 익스프레션, 프로그램 목록, 멀티 출력 라우팅은 뒤로 미룬다.
 
-### 4.5 내장 6종 빌드
+### 4.5 내장 7종 빌드
 
-각 크레이트는 `crate-type = ["rlib", "cdylib"]`다. 정적으로 함께 링크하면 6개의 `clap_entry` 심볼이 충돌하므로 나눠 내보낸다.
+각 크레이트는 `crate-type = ["rlib", "cdylib"]`다. 정적으로 함께 링크하면 7개의 `clap_entry` 심볼이 충돌하므로 나눠 내보낸다.
 
 ```rust
 const ENTRY: clap_plugin_entry = tunedora_sdk::entry!(MyPlugin);
