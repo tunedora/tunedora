@@ -75,8 +75,10 @@ AI(ai) → command::Gate ─────┘                                  │
 | `ai` | `base`, `model`(읽기), `command` |
 | `ui` | `base`, `model`(읽기), `command`, `platform` |
 | `apps/plugin-sandbox` | `base`, `platform`, `plugin/abi`, `plugin/ipc`, `plugin/vst3-host` |
-| `apps/daw` | 전부. 조립은 여기서만 한다 |
+| `apps/daw` | 전부 |
 
+- 조립은 `apps/daw`에서만 한다.
+- 표의 칸에는 `없음`, `전부`, 이름 목록만 적는다. 설명은 표 밖에 둔다. 검사가 표를 그대로 읽는다.
 - `engine`은 `ui`, `ai`, 샌드박스, IPC, `platform`을 모른다. `engine`이 트레이트 둘을 정의하고 `plugin/host`가 구현한다. `RtProcessor`는 노드 하나의 처리이고, `WaitPort`는 시각 읽기와 기한이 있는 대기다.
 - 창 편집, 호스트 값, CC의 순서를 가리는 일은 `apps/plugin-sandbox`가 맡는다. 비교하는 키의 타입은 `base`에 둔다. `plugin/vst3-host`는 CC가 어느 파라미터에 묶였는지만 답하고 순서 번호를 모른다.
 - `model`을 바꾸는 함수는 `model::edit`에 모은다. `command`만 쓴다.

@@ -3,6 +3,7 @@ mod rules;
 mod uses;
 
 use deps::Violation;
+use rules::Broken;
 use std::process::{Command, ExitCode};
 use std::{env, fs, path::Path};
 
@@ -40,9 +41,10 @@ fn check_deps() -> Result<(usize, Vec<String>), Error> {
         .parent()
         .ok_or("xtask")?;
     let doc = fs::read_to_string(root.join("docs/architecture.md"))?;
-    let rules = rules::parse(&doc.replace("\r\n", "\n")).ok_or(
-        "docs/architecture.md에서 \"의존 규칙\" 표를 찾지 못했습니다. 표 제목과 형식을 확인하세요",
-    )?;
+    let rules = rules::parse(&doc.replace("\r\n", "\n")).map_err(|e| match e {
+        Broken::NoTable => "docs/architecture.md에서 \"의존 규칙\" 표를 찾지 못했습니다. 표 제목과 형식을 확인하세요".to_owned(),
+        Broken::Row(line) => format!("docs/architecture.md 의존 표의 줄을 읽을 수 없습니다 ({line}). 허용 칸에는 \"없음\", \"전부\", 백틱으로 감싼 크레이트 이름 목록만 쓰고 설명은 표 밖에 적으세요"),
+    })?;
 
     let out = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -65,6 +67,8 @@ fn check_deps() -> Result<(usize, Vec<String>), Error> {
             uses::Misuse::Glob => format!(
                 "{file}에서 tunedora_model을 통째로(*) 가져왔습니다. 필요한 것만 이름으로 가져오세요"
             ),
+            uses::Misuse::Alias(item) => format!("{file}에서 {item}을 다른 이름으로 가져왔습니다. 원래 이름 그대로 가져오세요"),
+            uses::Misuse::Reexport => format!("{file}에서 model::edit를 pub use로 다시 공개합니다. pub use를 제거하세요"),
         });
     }
     Ok((crates.len(), problems))
@@ -86,6 +90,15 @@ fn describe(v: &Violation) -> String {
                 "{krate} 크레이트가 허용되지 않은 {dep}에 의존합니다 (허용: {allowed}). 의존을 제거하세요"
             )
         }
+        Violation::Outside { krate, dep } => format!(
+            "{krate} 크레이트가 워크스페이스에 없는 로컬 크레이트 {dep}에 의존합니다. 워크스페이스와 의존 표에 넣거나 의존을 제거하세요"
+        ),
+        Violation::Renamed { krate, dep } => format!(
+            "{krate} 크레이트가 Cargo.toml에서 {dep}의 이름을 바꿔 의존합니다. 원래 이름으로 의존하세요"
+        ),
+        Violation::InManyRows(krate) => format!(
+            "{krate} 크레이트가 의존 표의 여러 줄에 걸립니다. 한 줄에만 나오게 표를 고치세요"
+        ),
         Violation::NotInTable(krate) => {
             format!("{krate} 크레이트가 docs/architecture.md의 의존 표에 없습니다. 표에 추가하세요")
         }
