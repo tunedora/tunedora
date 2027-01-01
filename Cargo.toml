@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/*",
+    "crates/base",
+    "crates/dsp",
+    "crates/plugin/abi",
+    "crates/platform",
+    "crates/model",
+    "crates/media",
+    "crates/command",
+    "crates/engine",
+    "crates/ui",
+    "crates/ai",
+    "crates/plugin/ipc",
+    "crates/plugin/host",
+    "crates/plugin/sdk",
+    "crates/plugin/vst3-host",
+    "plugins/*",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+# 어느 크레이트가 무엇을 써도 되는지는 docs/architecture.md의 의존 규칙을 따른다.
+# 쓰는 쪽에서는 `tunedora-base.workspace = true`처럼 적는다.
+[workspace.dependencies]
+tunedora-base = { path = "crates/base" }
+tunedora-dsp = { path = "crates/dsp" }
+tunedora-abi = { path = "crates/plugin/abi" }
+tunedora-platform = { path = "crates/platform" }
+tunedora-model = { path = "crates/model" }
+tunedora-media = { path = "crates/media" }
+tunedora-command = { path = "crates/command" }
+tunedora-engine = { path = "crates/engine" }
+tunedora-ui = { path = "crates/ui" }
+tunedora-ai = { path = "crates/ai" }
+tunedora-plugin-ipc = { path = "crates/plugin/ipc" }
+tunedora-plugin-host = { path = "crates/plugin/host" }
+tunedora-sdk = { path = "crates/plugin/sdk" }
+tunedora-vst3-host = { path = "crates/plugin/vst3-host" }
+tunedora-compressor = { path = "plugins/compressor" }
+tunedora-delay-reverb = { path = "plugins/delay-reverb" }
+tunedora-distortion = { path = "plugins/distortion" }
+tunedora-eq-filter = { path = "plugins/eq-filter" }
+tunedora-sampler = { path = "plugins/sampler" }
+tunedora-wavetable-synth = { path = "plugins/wavetable-synth" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
