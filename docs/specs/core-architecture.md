@@ -1165,7 +1165,7 @@ struct NoteList { chunks: Arc<[Arc<[Note]>]> }           // 시간순, 덩어리
 | `AssetStore` | 오디오 원본, 파형 캐시 | 원본은 바뀌지 않는다. 파형은 언제든 다시 만든다 |
 | `StateStore` | 플러그인 상태 청크 | 내용 해시로 중복 제거. 메모리 512MB를 넘으면 오래된 것부터 디스크로 `[측정]` |
 
-`last_good` 표는 `PluginId → (StateId, 신뢰도, 캡처 시각, rev)`이고 `Project` 밖에 있다. 캡처가 undo 기록에 섞이지 않는다.
+`last_good` 표는 `PluginId → (StateId, moving(4.7), 신뢰도, 캡처 시각, rev)`이고 `Project` 밖에 있다. 캡처가 undo 기록에 섞이지 않는다.
 
 ### 5.2 단일 명령 경로
 
@@ -1247,7 +1247,7 @@ enum ParamTarget {
     Plugin(PluginId, ParamId),              // 내장과 외부가 같다
     Channel(ChannelId, ChannelParam),       // 음량, 팬, 음높이. 스윙 배수와 밀기는 오토메이션만
     Insert(InsertId, InsertParam),          // 음량, 팬, 폭
-    Slot(InsertId, SlotId, SlotParam),      // 섞기
+    Slot(SlotId, SlotParam),                // 섞기. 슬롯을 다른 인서트로 옮겨도 이어진다
     Send(SendId, SendParam),                // 양
     Link(LinkId, LinkParam),                // 길이, 대상 하나의 깊이(TargetId)
     Knob(KnobId),
@@ -1270,10 +1270,11 @@ enum LinkSource {
 struct LinkTarget { id: TargetId, param: ParamTarget, depth: f32, curve: Option<CurveId>, smooth_ms: f32, on: bool }
 struct SoundTap { from: TapFrom, at: TapAt }   // 채널이나 인서트 / 페이더 앞이나 뒤
 enum Length { Beats(Ratio), Ms(f32) }          // 셋잇단과 점음표는 비율로 적는다
-struct Curve { points: Arc<[CurvePoint]> }     // 점: 자리, 값, 다음 점까지의 모양과 휨
+struct Curve { name: Arc<str>, points: Arc<[CurvePoint]> }   // 점: 자리, 값, 다음 점까지의 모양과 휨
 ```
 
 - 원천 하나에 대상이 여럿이고, 대상 하나에 원천이 여럿일 수 있다. 대상마다 깊이와 방향이 따로고, 원하면 커브도 따로 쓴다.
+- **커브의 값은 0~1이다.** 범위가 다른 노브들이 한 커브를 함께 쓸 수 있다. 쓰는 쪽에서 대상의 범위로 바꾼다. 점의 자리는 쓰는 곳이 정한다. 오토메이션은 틱, 연동은 길이에 대한 비율(0~1), 엔벨로프는 ms다. 오토메이션 클립은 대상(`ParamTarget`)과 `CurveId`를 가진다.
 - 커브에는 이름이 있다. 베이스와 패드가 한 커브를 함께 쓰고 깊이만 다르게 할 수 있다.
 - `early`는 자르고 다시 시작하기, 커브를 줄여 맞추기 가운데 고른다. `late`는 끝 값에 머물기, 되풀이, 늘여 맞추기 가운데 고른다.
 - **가리는 값이 없다.** 커브의 점, 기울기, 길이, 밀기, 깊이를 모두 보고 고칠 수 있다. 여러 값을 말 하나나 노브 하나로 감추지 않는다. 사용자가 스스로 묶는 것은 `Knob`이다.
@@ -1344,7 +1345,7 @@ fn sound_path(&Project, ChannelId) -> Vec<Wire>;      // 마스터까지 가는 
 | 채널 | 음량, 팬, 음높이, 스윙 배수, 밀기, 음소거, 솔로, 서로 끊는 묶음, `out` |
 | 샘플러 | 층마다 샘플, 시작과 끝, 페이드, 극성, 밀기, 튜닝, 음량과 피치 커브, 늘이는 방식 |
 | 패턴 | 채널마다 길이와 반복, 변형 여러 벌과 지금 쓰는 것, 대상마다의 오토메이션 |
-| 클립 | 안쪽 시작점, 길이, 음 이동, 세기, 끔, 쓰는 변형. 오디오는 게인, 페이드, 반음, 늘이는 방식, 거꾸로 |
+| 클립 | 오토메이션은 대상과 커브. 패턴과 오디오는 안쪽 시작점, 길이, 음 이동, 세기, 끔, 쓰는 변형. 오디오는 게인, 페이드, 반음, 늘이는 방식, 거꾸로 |
 | 곡 | 템포, 박자표, 마커, 전체 스윙, 스케일, 이름 붙은 버전 |
 
 - **스윙은 노트를 옮기지 않는다.** 전체 양 × 채널의 배수를 재생할 때 건다.
