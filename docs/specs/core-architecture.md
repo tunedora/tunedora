@@ -868,56 +868,64 @@ reason: None | Crashed | TimedOut | Failed | RestoreFailed | SkippedWhilePlaying
 | `gui` | 붙이는 창이 먼저다. 떠 있는 창만 되는 플러그인은 자기 창을 쓰게 하고 열기와 닫기만 맡는다. 이때 키보드 전달은 되지 않는다 | 3 |
 | `timer-support` | UI 스레드의 타이머로 부른다 | 3 |
 | `log`, `thread-check` | 기록과 스레드 확인 | 3 |
+| `track-info` | 채널의 이름과 색, 센드를 받는 인서트인지 마스터인지를 플러그인에 알린다 | 3 |
+| `param-indication` | 오토메이션이 걸린 노브를 플러그인 창에 알린다. **연동은 여기 싣지 않는다.** 남은 이름표 칸은 하드웨어 컨트롤러를 가리킨다고 적혀 있어서, 연동을 적으면 표준의 뜻을 바꾸게 된다 | 3 |
+| `remote-controls` | 플러그인이 고른 주된 노브. 노브를 보이는 자리마다 맨 앞에 둔다 | 3 |
+| `note-name`, `voice-info` | 패드와 건반의 이름, 한 음만 내는지 | 3 |
+| `gain-adjustment-metering` (초안) | 줄인 양. 마지막 샘플의 값 하나라서 곡의 자리는 호스트가 그 블록의 `EffectiveTime`으로 붙인다 | 3 |
+| `context-menu`, `param-hovered` (초안) | 플러그인 창의 노브에서 바로 연동을 건다 (4.7) | 3 |
+| `state-context` | 프리셋, 복제, 프로젝트 가운데 무엇 때문에 저장하는지 알린다. 그림자 인스턴스(6.4)는 복제다 | 3 |
+| `preset-discovery`, `preset-load` | 공장 프리셋의 이름, 설명, 불러오기 | 4 |
 | `thread-pool` | 내놓지 않는다. 플러그인이 스스로 처리한다 | 5단계 이후 검토 |
 | 그 밖 | `NULL`을 돌려준다. 오류가 아니다 | |
+
+초안 확장은 이름과 판이 바뀔 수 있다. 묻는 자리를 모듈 하나에 모으고, 없으면 그 기능만 빠진다.
+
+**VST3의 짝.** 어댑터가 아래를 위의 이름으로 바꿔 내민다.
+
+| CLAP | VST3 |
+|---|---|
+| `track-info` | `ChannelContext::IInfoListener` |
+| `note-name` | `IUnitInfo::getProgramPitchName` |
+| `gain-adjustment-metering` | `IParameterFunctionName`의 `Comp:GainReduction`이 가리키는 읽기 전용 파라미터. 블록 안의 자리가 함께 온다 |
+| `context-menu` | `IComponentHandler3` |
+| `param-hovered` | `IParameterFinder` |
+| `param-indication`, `remote-controls` | 짝이 없어 내놓지 않는다. 노브마다 "이어졌다"를 창에 알릴 길이 없으므로 우리 화면에 적는다 |
 
 ### 4.2 `com.tunedora.ai`
 
 ```c
 #define TD_EXT_AI "com.tunedora.ai/draft-1"   // 3단계에서 동결할 때 "com.tunedora.ai/1"로 바꾼다
 
-typedef struct td_ai_plugin_info {   // 1040바이트
-    uint32_t struct_size;
-    uint32_t role;                   // SYNTH, SAMPLER, EQ, DYNAMICS, ...
-    uint32_t flags;
-    uint32_t tag_count;              // 최대 16
-    char     tags[16][32];
-    char     summary[512];
-} td_ai_plugin_info_t;
-
-typedef struct td_ai_param_info {    // 304바이트
+typedef struct td_param_meaning {    // 72바이트
     uint32_t struct_size;
     clap_id  param_id;
-    uint32_t unit;                   // NONE, HZ, DB, MS, PERCENT, SEMITONE, RATIO, ENUM
+    uint32_t kind;                   // 무슨 노브인가. THRESHOLD, RATIO, ATTACK, RELEASE, CUTOFF, MIX, OUTPUT, SC_LISTEN, ...
+    uint32_t unit;                   // NONE, HZ, DB, MS, PERCENT, SEMITONE, CENT, OCTAVE, RATIO, BEAT, LUFS, ENUM
     uint32_t curve;                  // LINEAR, LOG, EXP, STEPPED
+    uint32_t motion;                 // 계속 움직이면: SMOOTH, CLICKS, HEAVY, CHANGES_LATENCY
+    uint32_t flags;                  // NO_EFFECT, INTERNAL, RISKY_LOUD
+    clap_id  active_param;           // 이 노브가 아래 범위일 때만 들린다. 늘 들리면 CLAP_INVALID_ID
+    double   active_min;
+    double   active_max;
     double   useful_min;             // 음악적으로 쓸 만한 범위. CLAP params의 값과 같은 단위
     double   useful_max;
-    int8_t   axis[8];                // -2..+2, 올렸을 때의 변화
-    uint32_t flags;                  // NO_AXIS, INTERNAL, RISKY_LOUD
-    uint32_t reserved;
-    char     raises[256];            // 올리면 소리가 어떻게 변하는지
-} td_ai_param_info_t;
-
-typedef struct td_ai_preset_info {   // 648바이트
-    uint32_t struct_size;
-    uint32_t reserved;
-    char     load_key[256];
-    char     name[128];
-    char     summary[256];
-} td_ai_preset_info_t;
+    int8_t   effect[8];              // -2..+2, 올렸을 때의 변화
+} td_param_meaning_t;
 
 typedef struct td_plugin_ai {        // 전부 [main-thread]
-    bool     (CLAP_ABI *get_plugin_info)(const clap_plugin_t*, const char *lang, td_ai_plugin_info_t*);
-    bool     (CLAP_ABI *get_param_info)(const clap_plugin_t*, clap_id, const char *lang, td_ai_param_info_t*);
-    uint32_t (CLAP_ABI *preset_count)(const clap_plugin_t*);
-    bool     (CLAP_ABI *get_preset_info)(const clap_plugin_t*, uint32_t, const char *lang, td_ai_preset_info_t*);
+    bool (CLAP_ABI *get_param_meaning)(const clap_plugin_t*, clap_id, td_param_meaning_t*);
+    // 올리면 소리가 어떻게 변하는지. param_id가 CLAP_INVALID_ID면 플러그인의 한 줄 소개
+    bool (CLAP_ABI *get_text)(const clap_plugin_t*, clap_id, const char *lang, char *out, uint32_t out_size);
 } td_plugin_ai_t;
 ```
 
-- `axis` 순서: 밝기, 음량, 두께, 거칢, 공간감, 폭, 어택, 움직임.
-- 문자열은 UTF-8, NUL 종료이고 호스트가 준 구조체로 복사한다. 포인터를 주고받지 않으므로 수명 문제가 없다.
+- **표준에 있는 것은 다시 두지 않는다.** 갈래와 꼬리표는 서술자의 `features`, 영어 소개는 `description`, 범위와 기본값은 `params`, 프리셋의 설명은 `preset-discovery`, 주된 노브는 `remote-controls`에 있다.
+- `effect` 순서: 음량, 밝기, 길이, 어택, 폭, 배음, 음높이, 빈칸. **잴 수 있는 것만 둔다.** "두께"나 "거칢"은 맞는지 검사할 수 없고, 소리를 낱말 하나로 뭉뚱그리지 않기로 한 것과도 어긋난다.
+- `kind`의 `SC_LISTEN`은 외부 입력을 듣게 하는 안쪽 스위치다. 사이드체인을 고를 때 함께 켠다(5.4).
+- 플러그인을 띄우지 않고 알아야 하는 성질은 서술자의 `features`에 우리 낱말로 적는다. `tunedora:repeatable`은 같은 입력에 같은 소리를 낸다, `tunedora:siblings`는 다른 인스턴스와 말을 주고받는다, `tunedora:single`은 둘째를 띄울 수 없다는 뜻이다. 적지 않은 것은 모르는 것으로 본다.
+- 문자열은 UTF-8, NUL 종료이고 호스트가 준 버퍼로 복사한다. 포인터를 주고받지 않으므로 수명 문제가 없다.
 - `lang`은 `"en"`, `"ko"` 같은 태그다. 없는 언어면 영어로 채운다.
-- 범위와 기본값은 CLAP `params`에 있으므로 여기 다시 두지 않는다.
 - 호스트는 플러그인을 읽어 들일 때 한 번 부르고 결과를 캐시한다. 파라미터 목록이 바뀌는 `params.rescan`을 받으면 다시 부른다. 처리 중에는 부르지 않는다.
 
 **동결 전.** 개발과 시험 기간에는 `com.tunedora.ai/draft-1`만 쓴다. 크기와 뜻이 바뀔 수 있고, 바뀌면 `draft-2`로 올린다. 내장 1종으로 "요청 → 제안"을 시험한 뒤 필드를 동결하면서 `com.tunedora.ai/1`로 승격한다. 그 뒤 호스트는 draft를 묻지 않는다. 시험판으로 만든 플러그인이 정식 `/1`로 오인되지 않는다.
@@ -937,20 +945,22 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 
 | 항목 | 내장 7종 | 템플릿으로 만든 플러그인 | 그 밖의 CLAP과 VST3 |
 |---|---|---|---|
-| `role`, `unit`, `curve` | 필수 | 필수. `sdk`가 파라미터 타입에서 채운다 | 없어도 됨 |
-| `summary`, `raises` (영어) | 필수 | 없으면 경고 | 없어도 됨 |
-| `axis`, `useful` 범위 | 필수. 해당 없으면 `NO_AXIS` | 선택. 범위의 기본값은 전체 범위 | 없어도 됨 |
-| 한국어, 프리셋 설명 | 선택 | 선택 | 없어도 됨 |
+| `kind`, `unit`, `curve` | 필수 | 필수. `sdk`가 파라미터 타입에서 채운다 | 없어도 됨 |
+| 노브마다의 설명 (영어) | 필수 | 없으면 경고 | 없어도 됨 |
+| `effect`, `useful` 범위 | 필수. 해당 없으면 `NO_EFFECT` | 선택. 범위의 기본값은 전체 범위 | 없어도 됨 |
+| `active_*`, `motion` | 필수 | 선택. 기본값은 늘 들리고 매끄러운 것 | 없어도 됨 |
+| 한국어 | 선택 | 선택 | 없어도 됨 |
 
 - 음색과 무관한 파라미터는 `INTERNAL`을 붙이면 설명을 쓰지 않아도 된다.
 - 내장과 템플릿은 같은 검사(`xtask check-ai`)를 쓴다. 내장은 `--strict`로 돌려 경고도 실패로 본다.
-- 이름을 그대로 복사한 `raises`는 없는 것으로 본다.
+- 이름을 그대로 복사한 설명은 없는 것으로 본다.
 
 **추정 캐시.** 빈 항목은 DAW가 채운다.
 
 - 순서: 이름과 단위 문자열을 사전 규칙으로 맞춰 본다. AI가 켜져 있고 사용자가 이 용도의 전송에 동의했으면(6.6) 못 찾은 것만 한 번 물어본다. 결과를 캐시하고 다시 묻지 않는다.
 - 키: 형식, 클래스 UID(CLAP은 플러그인 ID), 파라미터 ID. 플러그인 버전은 키가 아니라 속성이다. 업데이트 뒤 이름이나 단위가 달라진 항목만 "확인 필요"로 바꾼다.
-- 우선순위: `User`(지금 사용자의 보완) > `Plugin`(플러그인 제공) > `Project`(프로젝트 파일에 실려 온 보완) > `Estimated`(추정). 출처를 항목마다 남기고 AI에게도 보낸다.
+- 우선순위: `User`(지금 사용자의 보완) > `Plugin`(플러그인 제공) > `Measured`(재 본 것) > `Project`(프로젝트 파일에 실려 온 보완) > `Estimated`(추정). 출처를 항목마다 남기고 AI에게도 보낸다.
+- **`Measured`는 그림자 인스턴스(6.4)에서 노브를 조금 올리고 내려 본 결과다.** 음량은 dB, 밝기는 옥타브로 적는다. 그때의 상태에서만 맞으므로 상태 해시와 함께 둔다. 플러그인이 적은 `effect`와 방향이 다르면 잰 값을 보인다. 자동 권한(6.1)을 넓히는 근거로는 쓰지 않는다. 설명을 가진 플러그인은 드물어서 대개 여기서 채워진다. 노브 하나를 재는 시간은 `[측정]`.
 - 저장: `%APPDATA%\Tunedora\semantics\`의 JSON. 프로젝트에는 그 곡이 쓴 파라미터의 사용자 보완분만 복사한다.
 - **프로젝트 파일에 실려 온 보완은 `User`가 아니라 `Project`다.** 남이 쓴 것일 수 있어 지금 사용자가 확인하기 전에는 자동 권한(6.1)에서 제외한다. 확인한 항목만 앱 쪽 저장소에 `User`로 옮긴다. 확인했다는 사실은 프로젝트 파일에 적지 않는다.
 
@@ -1102,7 +1112,7 @@ pub static clap_entry: clap_plugin_entry = ENTRY;
 
 마지막 줄은 어느 호스트도 만질 수 없다. 화면에 이유를 적는다. 그 플러그인의 매크로에 묶어 두면 매크로를 이을 수 있다.
 
-**노브 집기.** 파라미터가 수천 개인 플러그인에서 이름으로 찾게 하지 않는다. "연동"을 누르고 플러그인 창에서 노브를 만지면 `performEdit`(CLAP은 출력 이벤트)로 온 ID가 대상이 된다. 마지막으로 만진 노브는 늘 보여 준다. 집으려고 만진 값은 편집으로 치지 않고 되돌린다.
+**노브 집기.** 파라미터가 수천 개인 플러그인에서 이름으로 찾게 하지 않는다. "연동"을 누르고 플러그인 창에서 노브를 만지면 `performEdit`(CLAP은 출력 이벤트)로 온 ID가 대상이 된다. 마지막으로 만진 노브는 늘 보여 준다. 집으려고 만진 값은 편집으로 치지 않고 되돌린다. `param-hovered`나 `context-menu`(4.1)를 내놓은 플러그인은 만지지 않고도 집는다. 창에서 만졌는데 아무것도 오지 않으면 플러그인 안에서 먼저 켜야 한다고 알린다. 노브마다 자동화를 켜야 번호가 생기는 플러그인이 있다.
 
 **값을 보내는 방식**
 
@@ -1298,6 +1308,7 @@ struct Channel { out: Option<InsertId>, .. }   // None이면 어디로도 보내
 ```
 
 - **사이드체인은 듣는 슬롯이 고른다.** 보내는 쪽에서 따로 길을 내지 않는다. 한 인서트의 두 이펙트가 서로 다른 소리를 들을 수 있다. 화면의 "130번을 50번에 들려주기"는 이 칸을 채우는 것이다.
+- **길을 이어도 안 듣는 플러그인이 있다.** 외부 입력을 켜는 스위치가 안쪽에 따로 있기 때문이다. `kind`가 `SC_LISTEN`인 파라미터가 있으면(4.2) 원천을 고르는 트랜잭션이 그 값까지 함께 바꾼다. 없으면, 듣는 입력에 소리가 들어가는데 나온 소리가 그대로일 때 안 듣고 있다고 알린다. 내장 리미터와 컴프레서는 이 스위치를 두지 않는다. 입력이 켜지면 듣는다.
 - 이펙트로 가는 노트는 그 이펙트의 `EffectiveTime`에 맞춘다. 노트 입력이 있다고 알린 이펙트에만 고르는 자리를 보인다.
 - 어디로도 보내지 않는 채널도 계산한다. 사이드체인, 크기 연동, 노트의 원천으로 쓰기 때문이다. 들리지 않는 킥이 이것이다.
 
@@ -1466,7 +1477,7 @@ pub enum ProposalOutcome {
 | | 추가 조회 예비 몫 | 2,000 | 남은 몫에 맞춰 자르고 뒤가 있으면 쪽 번호를 알린다 |
 
 - 고정된 시스템 지시문과 명령 스키마는 이 상한에 들지 않는다. 따로 4,000토큰 이하로 유지한다 `[측정]`. 비용 추정(6.6)에는 둘 다 넣는다.
-- 파라미터 순위: 선택한 플러그인 > 요청과 `axis`가 맞는 것 > 사용자가 보완한 것 > 최근에 만진 것.
+- 파라미터 순위: 선택한 플러그인 > 요청과 `effect`가 맞는 것 > 사용자가 보완한 것 > 최근에 만진 것.
 - 전체가 넘치면 4 → 3 → 2 → 1 순서로 줄인다. 1번만으로도 넘치면 보내지 않고 범위를 좁혀 달라고 묻는다.
 - 뺀 것은 `omitted: { channels: 38, params: 1960 }`처럼 알린다. AI가 일부를 전부로 착각하지 않게 한다.
 - 추가 조회는 `get_pattern(id, 마디 범위)`, `search_params(검색어, 개수)`, `list_channels(쪽)`, `get_wiring(대상)`, `convert_param(파라미터, 표시 문자열)`이다. 요청당 8번까지다 `[측정]`. 예비 몫을 쓰고, 기본 요약이 남긴 몫이 있으면 그것도 쓴다.
