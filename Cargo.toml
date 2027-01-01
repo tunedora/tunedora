@@ -47,6 +47,7 @@ tunedora-compressor = { path = "plugins/compressor" }
 tunedora-delay-reverb = { path = "plugins/delay-reverb" }
 tunedora-distortion = { path = "plugins/distortion" }
 tunedora-eq-filter = { path = "plugins/eq-filter" }
+tunedora-limiter = { path = "plugins/limiter" }
 tunedora-sampler = { path = "plugins/sampler" }
 tunedora-wavetable-synth = { path = "plugins/wavetable-synth" }
 
