@@ -52,6 +52,8 @@ pub(crate) struct EdgePlan {
     pub delay: u32,
     /// 닫기 전에 기다릴 샘플 수. 지운 이펙트 안에 남은 소리가 이만큼 더 나온다
     pub linger: u32,
+    /// 이 길이 닿는 곳에서 마스터를 나갈 때까지의 샘플 수
+    pub rest: u32,
 }
 
 pub(crate) struct PatternPlan {
@@ -167,6 +169,12 @@ struct Placed {
 }
 
 impl Snapshot {
+    /// 마지막 클립이 끝나는 자리
+    pub fn end(&self) -> u64 {
+        let clips = self.clips.last().map_or(0, |c| c.span.reach);
+        clips.max(self.sounds.last().map_or(0, |c| c.span.reach))
+    }
+
     pub fn channel(&self, id: ChannelId) -> Option<usize> {
         self.channels.binary_search_by_key(&id, |c| c.id).ok()
     }
