@@ -1,7 +1,9 @@
 //! 오디오 스레드를 띄우고 거둔다.
 
 use crate::args::{Block, Faults};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+#[allow(clippy::disallowed_types, reason = "소리를 내기 시작하기 전에만 쓴다")]
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tunedora_base::Qpc;
@@ -20,16 +22,24 @@ pub struct Opened {
     pub spare: u32,
 }
 
+/// 장치를 열어 두고 엔진을 기다리는 오디오 스레드.
+///
+/// 샘플레이트를 알아야 엔진을 만들 수 있는데, 장치는 쓰는 스레드에서 열어야 한다. 그래서 둘로 나눈다.
+#[allow(clippy::disallowed_types, reason = "소리를 내기 시작하기 전에만 쓴다")]
+pub struct Waiting {
+    give: Sender<Box<EngineCore>>,
+    started: Receiver<Result<Opened, String>>,
+    running: Running,
+}
+
 pub struct Running {
     stop: Arc<Event>,
-    thread: JoinHandle<(Box<EngineCore>, Exit)>,
+    thread: JoinHandle<Option<Ran>>,
     pub opened: Opened,
 }
 
-pub enum Start {
-    Running(Running),
-    Failed(Box<EngineCore>, String),
-}
+/// 돌려받은 엔진과 끝난 까닭
+pub type Ran = (Box<EngineCore>, Exit);
 
 impl Running {
     /// 스스로 끝났나. 장치가 사라지면 그렇게 된다
@@ -38,57 +48,65 @@ impl Running {
     }
 
     /// 멈추고 엔진을 돌려받는다. 오디오 스레드가 죽었으면 없다
-    pub fn stop(self) -> Option<(Box<EngineCore>, Exit)> {
+    pub fn stop(self) -> Option<Ran> {
         self.stop.set();
-        self.thread.join().ok()
+        self.thread.join().ok()?
     }
 }
 
-/// 기본 출력 장치를 열고 튼다. 열렸는지 알 때까지 기다린다
-pub fn start(mut core: Box<EngineCore>, block: Block, spare: u32, faults: Faults) -> Start {
-    let stop = match Event::new() {
-        Ok(event) => Arc::new(event),
-        Err(e) => return Start::Failed(core, e.to_string()),
-    };
+impl Waiting {
+    pub fn rate(&self) -> u32 {
+        self.running.opened.rate
+    }
+
+    /// 엔진을 넘기고 튼다
+    pub fn start(self, core: EngineCore) -> Result<Running, String> {
+        let _ = self.give.send(Box::new(core));
+        self.started.recv().map_err(|e| e.to_string())??;
+        Ok(self.running)
+    }
+}
+
+/// 기본 출력 장치를 연다. 열렸는지 알 때까지 기다린다
+pub fn open_device(block: Block, spare: u32, faults: Faults) -> Result<Waiting, String> {
+    let stop = Arc::new(Event::new().map_err(|e| e.to_string())?);
     let heard = Arc::clone(&stop);
-    // 장치가 열렸는지를 한 번 알리는 데만 쓴다. 소리를 내기 시작한 뒤에는 만지지 않는다
-    let (tell, told) = mpsc::channel();
+    // 채널 둘은 소리를 내기 전에만 쓴다. 그 뒤에는 만지지 않는다
+    let (tell, started) = mpsc::channel();
+    let (give, given) = mpsc::channel::<Box<EngineCore>>();
     let thread = thread::spawn(move || {
         let mut port = match open(block, spare, heard, faults) {
             Ok(port) => port,
             Err(e) => {
                 let _ = tell.send(Err(e.to_string()));
-                return (core, Exit::Stopped);
+                return None;
             }
         };
-        core.move_to(port.output.rate);
+        let _ = tell.send(Ok(port.opened()));
+        let mut core = given.recv().ok()?;
         let realtime = RealtimeThread::enter();
         core.meters().set_no_priority(!realtime.has_priority());
-        let started = port.output.start(port.written as u32);
-        let _ = tell.send(match &started {
-            Ok(()) => Ok(port.opened()),
-            Err(e) => Err(e.to_string()),
-        });
-        drop(tell);
-        let exit = match started {
-            Ok(()) => device::run(&mut port, &mut core),
-            Err(_) => Exit::Stopped,
-        };
-        (core, exit)
+        let result = port.output.start(port.written as u32);
+        let failed = result.is_err();
+        let result = result.map(|()| port.opened());
+        let _ = tell.send(result.map_err(|e| e.to_string()));
+        drop((tell, given));
+        if failed {
+            return None;
+        }
+        let exit = device::run(&mut port, &mut core);
+        Some((core, exit))
     });
-    match told.recv() {
-        Ok(Ok(opened)) => Start::Running(Running {
+    let opened = started.recv().map_err(|e| e.to_string())??;
+    Ok(Waiting {
+        give,
+        started,
+        running: Running {
             stop,
             thread,
             opened,
-        }),
-        failed => match thread.join() {
-            Ok((core, _)) => {
-                Start::Failed(core, failed.ok().and_then(Result::err).unwrap_or_default())
-            }
-            Err(panic) => std::panic::resume_unwind(panic),
         },
-    }
+    })
 }
 
 fn open(block: Block, spare: u32, stop: Arc<Event>, faults: Faults) -> windows_core::Result<Port> {
