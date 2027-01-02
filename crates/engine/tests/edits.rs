@@ -202,6 +202,61 @@ fn a_drag_holds_while_other_things_change() {
     assert!(out.iter().all(|s| (s - 0.1).abs() < 1e-6));
 }
 
+/// 음량과 팬은 두 쪽에 따로 걸린다
+#[test]
+fn both_sides_follow_the_knobs() {
+    for (knobs, want) in [
+        (r#","gain":0.5"#, [0.25, 0.25]),
+        (r#","pan":1.0"#, [0.0, 0.5]),
+        (r#","pan":-1.0"#, [0.5, 0.0]),
+    ] {
+        let mut r = playing(rig(&with_gain("")));
+        r.conductor.follow(&with_gain(knobs));
+        r.run(4800, 480);
+        let mut out = [0.0; 128];
+        let time = BlockTime {
+            start: r.now,
+            heard: None,
+        };
+        r.core.fill(&mut out, 2, time);
+        assert_eq!(out[126..], want, "{knobs}");
+    }
+}
+
+/// 칸보다 채널이 많아도 마스터에서 소리가 나고, 곡을 고쳐도 죽지 않는다
+#[test]
+fn more_channels_than_slots_still_play() {
+    let channels: Vec<String> = (0..4200)
+        .rev()
+        .map(|n| {
+            let source = r#"{"kind":"sample","asset":5}"#;
+            format!(
+                r#"{{"id":{},"name":"c","out":1,"source":{source}}}"#,
+                100 + n
+            )
+        })
+        .collect();
+    let p = |bpm| {
+        song(
+            bpm,
+            "",
+            &format!(
+                r#","assets":[{}],"channels":[{}],"lanes":[{{"id":30,"name":"a"}}],
+        "clips":[{{"id":40,"lane":30,"at":0,
+        "source":{{"kind":"audio","channel":2000,"from":0}}}}]"#,
+                asset(5),
+                channels.join(",")
+            ),
+        )
+    };
+    let mut r = Rig::new(&p(120.0), RATE, Box::new(|_, _, _| None));
+    r = r.with_sound(5, &steady(RATE, 1_000_000, 0.5)).ready();
+    r.transport(TransportCmd::Play);
+    assert_eq!(r.run(4800, 480)[4799], 0.5);
+    r.conductor.follow(&p(121.0));
+    assert_eq!(r.run(4800, 480)[4799], 0.5);
+}
+
 /// 악기가 소리를 쥐고 있지 않아도, 오디오를 멈춘 뒤에 지휘자를 버리면 해제는 메인에서 한다
 #[test]
 fn deleted_sounds_are_freed_by_main() {
