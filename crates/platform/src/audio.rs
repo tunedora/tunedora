@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tunedora_base::Qpc;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Foundation::{FALSE, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE,
-    EDataFlow, ERole, IAudioClient3, IAudioClock, IAudioRenderClient, IMMDevice,
-    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eRender,
+    AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMOPTIONS_RAW, AudioCategory_Other, AudioClientProperties, DEVICE_STATE, EDataFlow,
+    ERole, IAudioClient3, IAudioClock, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, eConsole, eRender,
 };
 use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 use windows::Win32::System::Com::{
@@ -79,7 +80,16 @@ pub struct Output {
     pub period: u32,
     /// 장치 버퍼의 길이
     pub buffer: u32,
+    /// 음향 효과를 거치지 않는다
+    pub raw: bool,
 }
+
+const RAW: AudioClientProperties = AudioClientProperties {
+    cbSize: size_of::<AudioClientProperties>() as u32,
+    bIsOffload: FALSE,
+    eCategory: AudioCategory_Other,
+    Options: AUDCLNT_STREAMOPTIONS_RAW,
+};
 
 /// 왜 깨어났나
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -98,12 +108,16 @@ pub struct Played {
 
 impl Output {
     /// 지금의 기본 출력 장치를 연다. 아직 소리는 나지 않는다
-    pub fn open(want: Period) -> Result<Self> {
+    ///
+    /// `raw`면 Windows와 드라이버가 거는 음향 효과를 거치지 않게 해 달라고 한다.
+    /// 장치가 받아 주지 않으면 그냥 연다.
+    pub fn open(want: Period, raw: bool) -> Result<Self> {
         let device = default_device()?;
         // SAFETY: 아래의 COM 호출은 모두 이 스레드에서 방금 얻은 객체와 살아 있는 지역 변수로 한다.
         // `GetMixFormat`이 준 메모리는 `MixFormat`이 들고 있다가 놓는다.
         unsafe {
             let client: IAudioClient3 = device.Activate(CLSCTX_ALL, None)?;
+            let raw = raw && client.SetClientProperties(&RAW).is_ok();
             let format = MixFormat(client.GetMixFormat()?);
             if !format.is_float() {
                 return Err(Error::new(
@@ -163,14 +177,15 @@ impl Output {
                 periods,
                 period,
                 buffer: client.GetBufferSize()?,
+                raw,
                 client,
             })
         }
     }
 
-    /// 무음 한 블록을 먼저 넣고 튼다
-    pub fn start(&mut self) -> Result<()> {
-        self.write(self.period, |out| out.fill(0.0))?;
+    /// 무음을 먼저 `frames`만큼 넣고 튼다
+    pub fn start(&mut self, frames: u32) -> Result<()> {
+        self.write(frames, |out| out.fill(0.0))?;
         // SAFETY: `client`는 초기화를 마쳤고 이벤트도 달았다.
         unsafe { self.client.Start() }
     }

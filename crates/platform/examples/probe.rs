@@ -20,7 +20,7 @@ fn main() -> windows_core::Result<()> {
     };
     let (skip, late) = (list(arg(1)), list(arg(2)));
     let _com = Com::enter()?;
-    let mut out = Output::open(want)?;
+    let mut out = Output::open(want, true)?;
     eprintln!(
         "{} {}Hz {}ch {:?} period {} buffer {}",
         out.name, out.rate, out.channels, out.periods, out.period, out.buffer
@@ -31,7 +31,7 @@ fn main() -> windows_core::Result<()> {
     let (period, channels) = (out.period, out.channels as usize);
     let mut log = Vec::with_capacity(4096);
     let (mut written, mut phase) = (i64::from(period), 0.0f32);
-    out.start()?;
+    out.start(out.period)?;
     for n in 0..600 {
         if out.wait(&stop, Duration::from_millis(500))? != Wake::Ready {
             break;
