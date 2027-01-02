@@ -10,16 +10,12 @@ mod meter;
 mod node;
 mod notes;
 mod render;
-mod sample_player;
 mod snapshot;
 mod voice;
 
-pub use crate::core::{
-    BlockRecord, BlockTime, ControlMsg, DragLevels, EngineCore, Stats, TransportCmd,
-};
+pub use crate::core::{BlockRecord, BlockTime, ControlMsg, Drag, EngineCore, Stats, TransportCmd};
 pub use conductor::{Conductor, MakeInstrument, at_rate};
 pub use meter::MeterBoard;
-pub use node::{MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, RtProcessor};
+pub use node::{EventKind, MAX_BLOCK, MAX_EVENTS, NodeEvent, Plugged, RtProcessor};
 pub use render::Render;
-pub use sample_player::{Playback, SamplePlayer};
 pub use snapshot::PlayMode;

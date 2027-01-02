@@ -2,10 +2,10 @@
 
 mod common;
 
-use common::{Rig, asset, song, steady};
+use common::{Playback, Rig, SamplePlayer, asset, song, steady};
 use tunedora_base::Qpc;
 use tunedora_base::midi::MidiMsg;
-use tunedora_engine::{ControlMsg, Playback, SamplePlayer, TransportCmd};
+use tunedora_engine::{ControlMsg, Plugged, TransportCmd};
 use tunedora_model::{ChannelId, Project};
 
 const BLOCK_NS: i64 = 10_000_000;
@@ -34,7 +34,12 @@ impl Hands {
     fn new() -> Self {
         let make = |_: &_, sound: Option<&_>, rate| {
             let sound = std::sync::Arc::clone(sound?);
-            Some(Box::new(SamplePlayer::new(sound, Playback::Loop, 60, rate)) as _)
+            Some(Plugged::new(SamplePlayer::new(
+                sound,
+                Playback::Loop,
+                60,
+                rate,
+            )))
         };
         let mut rig = Rig::new(&two_channels(), 48_000, Box::new(make));
         rig = rig.with_sound(5, &steady(48_000, 64, 1.0));

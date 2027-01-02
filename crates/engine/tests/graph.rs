@@ -4,7 +4,7 @@ mod common;
 
 use common::{BEAT, PATTERN, Rig, asset, click, samplers, song, steady};
 use tunedora_base::{Flicks, Sample};
-use tunedora_engine::{NoteEvent, RtProcessor, TransportCmd};
+use tunedora_engine::{NodeEvent, RtProcessor, TransportCmd};
 use tunedora_model::{InsertId, Project};
 
 /// 줄에 놓은 긴 소리 하나(채널 10)와, 박마다 치는 짧은 소리(채널 11)
@@ -200,7 +200,7 @@ fn late(frames: usize) -> Box<dyn RtProcessor> {
 }
 
 impl RtProcessor for Late {
-    fn process(&mut self, audio: &mut [[f32; 2]], _: &[NoteEvent]) {
+    fn process(&mut self, audio: &mut [[f32; 2]], _: &[NodeEvent]) {
         for frame in audio {
             std::mem::swap(frame, &mut self.0[self.1]);
             self.1 = (self.1 + 1) % self.0.len();

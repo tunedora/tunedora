@@ -1,9 +1,11 @@
 //! 오디오 블록 하나를 만드는 일. 장치를 모르므로 장치 없이도 똑같이 돌릴 수 있다.
 
-use crate::batch::{Batch, SetLevels};
+use crate::batch::{Batch, SetLevels, SetParam};
 use crate::edge::{Edge, Work};
 use crate::meter::MeterBoard;
-use crate::node::{Handle, MAX_BLOCK, NodeRuntime, NoteEvent, NoteKind, SLOTS};
+use crate::node::{
+    EventKind, Handle, MAX_BLOCK, MAX_EVENTS, MAX_PARAMS, NodeEvent, NodeRuntime, SLOTS,
+};
 use crate::notes::{self, Note, Origin};
 use crate::snapshot::{EdgePlan, PlayMode, Snapshot, Start, overlapping};
 use crate::voice::ClipVoices;
@@ -20,6 +22,8 @@ use tunedora_model::ChannelId;
 const MAX_STARTS: usize = 4096;
 /// 악기 하나가 한 블록에 시작할 수 있는 노트의 수
 const MAX_NODE_STARTS: usize = 512;
+// 켜고 끄는 것, 건반, 울리던 것을 끄는 것, 노브를 모두 더해도 넘치지 않는다
+const _: () = assert!(MAX_NODE_STARTS * 2 + MAX_LIVE * 2 + notes::MAX + MAX_PARAMS <= MAX_EVENTS);
 /// 한 블록에 읽는 미디 메시지의 수
 const MAX_LIVE: usize = 1024;
 /// 되풀이할 수 있는 가장 짧은 구간(샘플). 이보다 짧으면 한 블록의 일이 끝없이 늘어난다
@@ -37,14 +41,20 @@ pub enum ControlMsg {
     Keys(Option<ChannelId>),
     /// 미디 입력이 사라졌다. 거기서 누르고 있던 것을 끈다
     InputGone(u8),
-    /// 끄는 동안의 음량. 손을 떼면 묶음으로도 온다
+    /// 노브를 끄는 동안의 값. 손을 떼면 묶음으로도 온다
     #[doc(hidden)]
-    Levels(DragLevels),
+    Drag(Drag),
 }
 
 /// 밖에서는 만들 수 없다
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct DragLevels(pub(crate) SetLevels);
+pub struct Drag(pub(crate) Dragged);
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Dragged {
+    Levels(SetLevels),
+    Param(SetParam),
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TransportCmd {
@@ -201,7 +211,7 @@ pub struct EngineCore {
     /// 블록의 맨 끝에서 뛰었다. 다음 블록의 처음에 끊는다
     cut_next: bool,
     live: Vec<LiveEvent>,
-    events: Vec<NoteEvent>,
+    events: Vec<NodeEvent>,
     /// 채널 하나의 소리
     channel: Box<[[f32; 2]]>,
     /// 악기 하나의 소리
@@ -236,7 +246,7 @@ impl EngineCore {
             cuts: Vec::with_capacity(MAX_CUTS + 2),
             cut_next: false,
             live: Vec::with_capacity(MAX_LIVE + 256),
-            events: Vec::with_capacity(MAX_NODE_STARTS * 2 + MAX_LIVE * 2 + notes::MAX),
+            events: Vec::with_capacity(MAX_EVENTS),
             channel: block(),
             node: block(),
             mix: block(),
@@ -396,8 +406,11 @@ impl EngineCore {
                         });
                     }
                 }
-                ControlMsg::Levels(DragLevels(set)) => {
-                    set_levels(&mut self.strips, &set, self.fade)
+                ControlMsg::Drag(Drag(Dragged::Levels(set))) => {
+                    set_levels(&mut self.strips, &set, self.fade);
+                }
+                ControlMsg::Drag(Drag(Dragged::Param(set))) => {
+                    set_param(&mut self.nodes, &set);
                 }
             }
         }
@@ -457,6 +470,9 @@ impl EngineCore {
         }
         for set in &batch.levels {
             set_levels(&mut self.strips, set, self.fade);
+        }
+        for set in &batch.params {
+            set_param(&mut self.nodes, set);
         }
 
         std::mem::swap(&mut self.snapshot, &mut batch.snapshot);
@@ -708,14 +724,15 @@ struct Heard<'a> {
 
 impl Heard<'_> {
     /// 노트 기록을 고치고 악기에 줄 것을 시각 순으로 적는다. 자리가 없어 버린 수를 돌려준다
-    fn events(&self, node: &mut NodeRuntime, events: &mut Vec<NoteEvent>) -> u32 {
+    fn events(&self, node: &mut NodeRuntime, events: &mut Vec<NodeEvent>) -> u32 {
         events.clear();
+        node.tell_params(events);
         let (now, frames) = self.block;
         let within = |end: u64| u32::try_from(end.saturating_sub(now)).unwrap_or(u32::MAX);
         let mut dropped = 0;
 
         let mut cuts = self.cuts.iter().copied().peekable();
-        let cut = |node: &mut NodeRuntime, events: &mut Vec<NoteEvent>, at: u32| {
+        let cut = |node: &mut NodeRuntime, events: &mut Vec<NodeEvent>, at: u32| {
             while let Some(n) = node.notes.take_first(Note::is_song) {
                 // 그 전에 끝날 것이었으면 제때 끝낸다
                 off(events, n.end.map_or(at, |end| within(end).min(at)), &n);
@@ -752,11 +769,14 @@ impl Heard<'_> {
         }
         // 번호가 작은 것이 먼저 켠 노트다. 같은 샘플이면 앞 노트를 끄고 새 노트를 켠다.
         // 한 노트를 켜고 끄는 것이 같은 샘플이면 켜는 것이 먼저다. 뒤집히면 끌 것이 없어 영영 울린다
-        events.sort_unstable_by_key(|e| (e.at, e.id, e.kind == NoteKind::Off));
+        // 노브는 같은 샘플의 노트보다 먼저 돌린다
+        let notes = events.partition_point(|e| matches!(e.kind, EventKind::Param(_)));
+        events[notes..]
+            .sort_unstable_by_key(|e| (e.at, e.id, matches!(e.kind, EventKind::Off { .. })));
         dropped
     }
 
-    fn live_event(&self, node: &mut NodeRuntime, events: &mut Vec<NoteEvent>, e: &LiveEvent) {
+    fn live_event(&self, node: &mut NodeRuntime, events: &mut Vec<NodeEvent>, e: &LiveEvent) {
         let from = |channel: u8| Origin::Live {
             input: e.input,
             channel,
@@ -812,7 +832,7 @@ struct NewNote {
 }
 
 /// `now`는 블록이 시작하는 장치 시각이다
-fn on(node: &mut NodeRuntime, events: &mut Vec<NoteEvent>, now: u64, new: NewNote) {
+fn on(node: &mut NodeRuntime, events: &mut Vec<NodeEvent>, now: u64, new: NewNote) {
     let began = now + u64::from(new.at);
     let (note, lost) = node.notes.start(new.origin, new.key, began, new.end);
     if let Some(lost) = lost {
@@ -820,21 +840,21 @@ fn on(node: &mut NodeRuntime, events: &mut Vec<NoteEvent>, now: u64, new: NewNot
         let began = lost.began.saturating_sub(now) as u32;
         off(events, new.at.max(began), &lost);
     }
-    events.push(NoteEvent {
+    events.push(NodeEvent {
         at: new.at,
         id: note.id,
-        kind: NoteKind::On {
+        kind: EventKind::On {
             key: new.key,
             vel: new.vel,
         },
     });
 }
 
-fn off(events: &mut Vec<NoteEvent>, at: u32, note: &Note) {
-    events.push(NoteEvent {
+fn off(events: &mut Vec<NodeEvent>, at: u32, note: &Note) {
+    events.push(NodeEvent {
         at,
         id: note.id,
-        kind: NoteKind::Off,
+        kind: EventKind::Off { key: note.key },
     });
 }
 
@@ -846,6 +866,12 @@ fn node(nodes: &[Option<Box<NodeRuntime>>], h: Handle) -> Option<&NodeRuntime> {
 fn node_mut(nodes: &mut [Option<Box<NodeRuntime>>], h: Handle) -> Option<&mut NodeRuntime> {
     let node = nodes.get_mut(h.slot as usize)?.as_deref_mut()?;
     (node.generation == h.generation).then_some(node)
+}
+
+fn set_param(nodes: &mut [Option<Box<NodeRuntime>>], set: &SetParam) {
+    if let Some(node) = node_mut(nodes, set.node) {
+        node.set_param(set);
+    }
 }
 
 fn set_levels(strips: &mut [Strip], set: &SetLevels, fade: u32) {

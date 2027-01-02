@@ -43,9 +43,8 @@ impl EventList {
         self.note(CLAP_EVENT_NOTE_ON, at, id, key.into(), vel.into())
     }
 
-    /// 어느 건반인지는 번호로 안다
-    pub fn note_off(&mut self, at: u32, id: i32) -> bool {
-        self.note(CLAP_EVENT_NOTE_OFF, at, id, -1, 0.0)
+    pub fn note_off(&mut self, at: u32, id: i32, key: u8) -> bool {
+        self.note(CLAP_EVENT_NOTE_OFF, at, id, key.into(), 0.0)
     }
 
     fn note(&mut self, kind: u16, at: u32, note_id: i32, key: i16, velocity: f64) -> bool {

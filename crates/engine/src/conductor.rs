@@ -3,12 +3,12 @@
 //! 바뀌는 것을 튀지 않게 하려고 대개 두 번에 나눠 보낸다. 먼저 옛 길과 새 길을 모두 담은 계획을 보내
 //! 옛것을 닫고 새것을 열게 하고, 다 끝나면 옛것을 뺀 계획을 보낸다.
 
-use crate::batch::{Batch, Levels, NewEdge, SetLevels};
+use crate::batch::{Batch, Levels, NewEdge, SetLevels, SetParam};
 use crate::beat::{BeatClock, Swing};
-use crate::core::{ControlMsg, DragLevels, EngineCore, TransportCmd, Wires};
+use crate::core::{ControlMsg, Drag, Dragged, EngineCore, TransportCmd, Wires};
 use crate::edge::DelayLine;
 use crate::meter::MeterBoard;
-use crate::node::{Handle, MAX_BLOCK, NodeRuntime, RtProcessor, SLOTS};
+use crate::node::{Handle, MAX_BLOCK, NodeRuntime, Plugged, RtProcessor, SLOTS};
 use crate::snapshot::{
     ChannelPlan, EdgePlan, InsertPlan, PartPlan, PatternClipPlan, PatternPlan, Snapshot,
     SoundClipPlan, Span, line_up,
@@ -28,9 +28,15 @@ use tunedora_model::{
 /// 정지, 패닉, 이동이 쓸 칸. 끄는 동안의 음량은 이만큼을 남긴다
 const RESERVED: usize = 64;
 
-/// 채널의 소리를 내는 것을 만든다. 만들 것이 없으면 `None`
-pub type MakeInstrument =
-    Box<dyn FnMut(&Channel, Option<&Arc<Sample>>, u32) -> Option<Box<dyn RtProcessor>>>;
+/// 채널의 소리를 내는 것을 만든다. 만들 것이 없으면 `None`. 곡에 적힌 노브 값은 미리 맞춰서 준다
+pub type MakeInstrument = Box<dyn FnMut(&Channel, Option<&Arc<Sample>>, u32) -> Option<Plugged>>;
+
+/// 끌 수 있는 것 하나. 음량과 팬은 스트립에 함께 있다
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+enum Knob {
+    Strip(Handle),
+    Param(Handle, u32),
+}
 
 /// 곡을 오디오에 맞춰 나르는 것
 pub struct Conductor {
@@ -58,8 +64,8 @@ pub struct Conductor {
     batches: Producer<Box<Batch>>,
     retired: Consumer<Box<Batch>>,
     meters: Arc<MeterBoard>,
-    /// 큐에 자리가 없어 기다리는 음량. 스트립마다 마지막 것만 둔다
-    waiting: HashMap<Handle, SetLevels>,
+    /// 큐에 자리가 없어 기다리는 값. 노브마다 마지막 것만 둔다
+    waiting: HashMap<Knob, Dragged>,
 }
 
 /// 인서트에 꽂을 것과 그것이 늦추는 샘플 수
@@ -81,10 +87,23 @@ struct ChannelNode {
     /// 마지막으로 들은 곡의 음량. 노브를 끄는 동안의 값은 적지 않는다
     levels: Levels,
     /// 무엇으로 만든 악기인가
-    instrument: Option<(Handle, InstrumentKey)>,
+    instrument: Option<Instrument>,
     leaving: Vec<Handle>,
     /// 곡에서 지웠다. 소리가 다 사라지면 뺀다
     gone: bool,
+}
+
+struct Instrument {
+    node: Handle,
+    key: InstrumentKey,
+    knobs: Vec<KnobState>,
+}
+
+struct KnobState {
+    id: u32,
+    default: f64,
+    /// 마지막으로 들은 곡의 값. 끄는 동안의 값은 적지 않는다
+    value: f64,
 }
 
 /// 이것이 같으면 악기를 다시 만들지 않는다. 어느 소리이고 몇 번째로 올린 것인가
@@ -156,9 +175,10 @@ impl Slots {
 /// 만드는 중인 묶음
 #[derive(Default)]
 struct Parts {
-    nodes_in: Vec<(Handle, Box<dyn RtProcessor>)>,
+    nodes_in: Vec<(Handle, Plugged)>,
     strips_in: Vec<(Handle, Levels)>,
     levels: Vec<(Handle, Levels)>,
+    params: Vec<(Handle, u32, f64)>,
     new_edges: HashSet<Handle>,
     /// 막 생겨서 아직 소리가 없는 것. 여기서 나가는 길은 처음부터 열어 둔다
     fresh: HashSet<From>,
@@ -274,28 +294,43 @@ impl Conductor {
         }
     }
 
-    fn drag(&mut self, strip: Handle, levels: Levels) {
-        self.turn += 1;
-        let turn = self.turn;
-        self.waiting.insert(
-            strip,
-            SetLevels {
-                strip,
-                levels,
-                turn,
-            },
-        );
-        self.flush_levels();
+    /// 채널이 쓰는 악기의 노브를 끈다. 음량과 같은 길로 간다
+    pub fn drag_param(&mut self, id: ChannelId, param: u32, value: f64) {
+        let channel = self.graph.channels.get(&id);
+        if let Some(node) = channel.and_then(|c| c.instrument.as_ref().map(|i| i.node)) {
+            self.turn += 1;
+            let set = SetParam {
+                node,
+                id: param,
+                value,
+                turn: self.turn,
+            };
+            self.waiting
+                .insert(Knob::Param(node, param), Dragged::Param(set));
+            self.flush_drags();
+        }
     }
 
-    fn flush_levels(&mut self) {
+    fn drag(&mut self, strip: Handle, levels: Levels) {
+        self.turn += 1;
+        let set = SetLevels {
+            strip,
+            levels,
+            turn: self.turn,
+        };
+        self.waiting
+            .insert(Knob::Strip(strip), Dragged::Levels(set));
+        self.flush_drags();
+    }
+
+    fn flush_drags(&mut self) {
         if self.meters.applied() < self.sent {
             return; // 새로 꽂는 것의 음량이면 꽂히기 전에 도착해서 버려진다
         }
         let room = self.control.free().saturating_sub(RESERVED);
-        let now: Vec<Handle> = self.waiting.keys().copied().take(room).collect();
+        let now: Vec<Knob> = self.waiting.keys().copied().take(room).collect();
         for set in now.iter().filter_map(|h| self.waiting.remove(h)) {
-            let _ = self.control.push(ControlMsg::Levels(DragLevels(set)));
+            let _ = self.control.push(ControlMsg::Drag(Drag(set)));
         }
     }
 
@@ -329,7 +364,7 @@ impl Conductor {
     pub fn tick(&mut self) {
         self.retired.drain().for_each(drop);
         self.bin.retain(|s| Arc::strong_count(s) > 1);
-        self.flush_levels();
+        self.flush_drags();
         if self.meters.applied() < self.sent {
             return; // 앞의 것을 아직 받지 않았다
         }
@@ -483,7 +518,8 @@ impl Conductor {
             for effect in self.effects.get_mut(&id).into_iter().flatten() {
                 let handle = self.slots.node();
                 if let (Some(handle), Some(processor)) = (handle, effect.processor.take()) {
-                    parts.nodes_in.push((handle, processor));
+                    let params = Vec::new();
+                    parts.nodes_in.push((handle, Plugged { processor, params }));
                     nodes.push((handle, effect.latency));
                 }
             }
@@ -528,7 +564,7 @@ impl Conductor {
         for (id, c) in &mut self.graph.channels {
             if !project.channels().contains(*id) {
                 c.gone = true;
-                c.leaving.extend(c.instrument.take().map(|i| i.0));
+                c.leaving.extend(c.instrument.take().map(|i| i.node));
             }
         }
 
@@ -567,16 +603,36 @@ impl Conductor {
         let Some(node) = self.graph.channels.get_mut(&id) else {
             return;
         };
-        if node.instrument.as_ref().is_some_and(|(_, now)| *now == key) {
+        let wanted = |id: u32, default: f64| match &c.source {
+            Source::Sample(s) => s.params.get(id).unwrap_or(default),
+            _ => default,
+        };
+        if let Some(now) = node.instrument.as_mut().filter(|i| i.key == key) {
+            for k in &mut now.knobs {
+                let value = wanted(k.id, k.default);
+                if k.value != value {
+                    parts.params.push((now.node, k.id, value));
+                    k.value = value;
+                }
+            }
             return;
         }
-        node.leaving.extend(node.instrument.take().map(|i| i.0));
+        node.leaving.extend(node.instrument.take().map(|i| i.node));
         let made = (self.make)(c, sound.map(|s| s.1), self.rate);
-        if let Some(processor) = made
+        if let Some(plugged) = made
             && let Some(handle) = self.slots.node()
         {
-            parts.nodes_in.push((handle, processor));
-            node.instrument = Some((handle, key));
+            let knobs = plugged.params.iter().map(|(id, default)| KnobState {
+                id: *id,
+                default: *default,
+                value: wanted(*id, *default),
+            });
+            node.instrument = Some(Instrument {
+                node: handle,
+                key,
+                knobs: knobs.collect(),
+            });
+            parts.nodes_in.push((handle, plugged));
         }
     }
 
@@ -606,6 +662,14 @@ impl Conductor {
             strips_in: parts.strips_in.into(),
             edges_in: edges_in.into(),
             levels: parts.levels.into_iter().map(set).collect(),
+            params: (parts.params.into_iter())
+                .map(|(node, id, value)| SetParam {
+                    node,
+                    id,
+                    value,
+                    turn,
+                })
+                .collect(),
             snapshot: Box::new(snapshot),
             nodes_out: parts.nodes_out.into_iter().map(|s| (s, None)).collect(),
         })
@@ -685,7 +749,7 @@ impl Conductor {
             .map(|(id, c)| ChannelPlan {
                 id: *id,
                 strip: c.strip,
-                node: c.instrument.as_ref().map(|i| i.0),
+                node: c.instrument.as_ref().map(|i| i.node),
                 leaving: c.leaving.clone().into(),
                 outs: outs(From::Channel(*id)),
             })

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tunedora_abi::clap::audio_buffer::clap_audio_buffer;
 use tunedora_abi::clap::process::{CLAP_PROCESS_ERROR, CLAP_PROCESS_SLEEP, clap_process};
-use tunedora_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, RtProcessor};
+use tunedora_engine::{EventKind, MAX_BLOCK, MAX_EVENTS, NodeEvent, RtProcessor};
 
 pub(crate) const MAX_FRAMES: usize = MAX_BLOCK;
 
@@ -94,7 +94,7 @@ impl Node {
 }
 
 impl RtProcessor for Node {
-    fn process(&mut self, audio: &mut [[f32; 2]], events: &[NoteEvent]) {
+    fn process(&mut self, audio: &mut [[f32; 2]], events: &[NodeEvent]) {
         if self.asleep && events.is_empty() && audio.iter().all(|a| *a == [0.0; 2]) {
             self.steady += audio.len() as i64;
             return;
@@ -103,8 +103,9 @@ impl RtProcessor for Node {
         for e in events {
             // 엔진은 `MAX_EVENTS`보다 많이 주지 않는다
             match e.kind {
-                NoteKind::On { key, vel } => self.events.note_on(e.at, e.id as i32, key, vel),
-                NoteKind::Off => self.events.note_off(e.at, e.id as i32),
+                EventKind::On { key, vel } => self.events.note_on(e.at, e.id as i32, key, vel),
+                EventKind::Off { key } => self.events.note_off(e.at, e.id as i32, key),
+                EventKind::Param(value) => self.events.param(e.at, e.id, value),
             };
         }
         as_audio(|| self.run(audio));

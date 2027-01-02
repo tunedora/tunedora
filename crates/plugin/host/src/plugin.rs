@@ -232,7 +232,9 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        debug_assert!(self.is_main(), "플러그인은 메인 스레드에서 없앤다");
+        // 이미 죽는 중이면 까닭을 가리지 않는다
+        let lost = std::thread::panicking();
+        debug_assert!(lost || self.is_main(), "플러그인은 메인 스레드에서 없앤다");
         // SAFETY: 노드가 먼저 꺼 두었고, 쥔 것이 더 없다
         unsafe { (self.calls.destroy)(self.raw()) };
     }
