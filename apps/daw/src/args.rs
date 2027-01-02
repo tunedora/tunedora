@@ -5,10 +5,14 @@ use tunedora_platform::audio::{Period, Periods};
 pub struct Args {
     pub tempo: Tempo,
     pub block: Block,
+    /// 늘 미리 넣어 둘 여분의 블록 수
+    pub spare: u32,
     pub kick: Option<String>,
     pub keys: KeySound,
     pub seconds: Option<f64>,
     pub faults: Faults,
+    /// 블록마다의 시각을 적을 파일
+    pub log: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -38,6 +42,8 @@ pub struct Faults {
     pub late: Vec<(u64, Duration)>,
     /// 계산만 하고 무음을 낸다
     pub mute: bool,
+    /// Windows의 음향 효과를 거친다
+    pub effects: bool,
 }
 
 impl Args {
@@ -46,10 +52,12 @@ impl Args {
         let mut args = Self {
             tempo: Tempo::from_bpm(124.0).ok_or("--bpm")?,
             block: Block(Period::Default),
+            spare: 0,
             kick: None,
             keys: KeySound::Kick,
             seconds: None,
             faults: Faults::default(),
+            log: None,
         };
         while let Some(name) = raw.next() {
             if matches!(&*name, "--help" | "-h") {
@@ -57,6 +65,10 @@ impl Args {
             }
             if name == "--test-mute" {
                 args.faults.mute = true;
+                continue;
+            }
+            if name == "--test-effects" {
+                args.faults.effects = true;
                 continue;
             }
             let value = raw.next().ok_or_else(|| name.clone())?;
@@ -76,6 +88,8 @@ impl Args {
                     n => Period::Near(n.parse().ok().filter(|n| (1..=8192).contains(n))?),
                 });
             }
+            "--spare" => self.spare = value.parse().ok().filter(|n| *n <= 8)?,
+            "--log" => self.log = Some(value.to_owned()),
             "--kick" => self.kick = Some(value.to_owned()),
             "--keys" => {
                 self.keys = match value {

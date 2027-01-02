@@ -32,6 +32,8 @@ const KICK: &[u8] = include_bytes!("../../../assets/samples/kick.wav");
 const KICK_KEY: u8 = 36;
 /// 컴퓨터 키보드의 Z가 내는 음. 여기서 킥이 원래 높이로 난다
 const LIVE_KEY: u8 = 48;
+/// 기록할 블록 수. 10ms 블록으로 40분이 넘는다
+const LOG_BLOCKS: usize = 1 << 18;
 /// 미디 입력이 쓰는 큐의 번호. 0번은 컴퓨터 키보드다
 const MIDI_INPUT: u8 = 1;
 
@@ -119,7 +121,7 @@ impl<'a> App<'a> {
             KeySound::Kick => (Arc::clone(&kick), LIVE_KEY, Playback::OneShot),
             KeySound::Tone => (Arc::new(tone()), 69, Playback::Loop),
         };
-        let core = EngineCore::new(Setup {
+        let mut core = EngineCore::new(Setup {
             rate: 48_000, // 장치를 열면 그 값으로 바뀐다
             tempo: args.tempo,
             plan: Plan::every_beat(KICK_KEY),
@@ -129,6 +131,9 @@ impl<'a> App<'a> {
             inputs: [keyboard_rx, midi_rx].into(),
             meters: Arc::clone(&meters),
         });
+        if args.log.is_some() {
+            core.stats.blocks.reserve_exact(LOG_BLOCKS);
+        }
         Ok(Self {
             args,
             watch,
@@ -203,6 +208,12 @@ impl<'a> App<'a> {
             return ExitCode::FAILURE;
         };
         report::print(&core, &self.meters, settled, lost);
+        if let Some(path) = &self.args.log
+            && let Err(e) = report::write_log(Path::new(path), &core.stats.blocks)
+        {
+            let words = [("path", &**path), ("reason", &*e.to_string())];
+            return fail(1, &text::fill(text::BAD_LOG, &words));
+        }
         if whole {
             ExitCode::SUCCESS
         } else {
@@ -217,7 +228,12 @@ impl<'a> App<'a> {
         };
         self.seen_defaults = self.watch.changes();
         self.open_midi(&mut core);
-        self.engine = match audio::start(core, self.args.block, self.args.faults.clone()) {
+        self.engine = match audio::start(
+            core,
+            self.args.block,
+            self.args.spare,
+            self.args.faults.clone(),
+        ) {
             Start::Running(running) => {
                 let o = &running.opened;
                 say(&report::device(o));

@@ -16,6 +16,8 @@ pub struct Opened {
     pub channels: u32,
     pub period: u32,
     pub periods: Periods,
+    pub raw: bool,
+    pub spare: u32,
 }
 
 pub struct Running {
@@ -43,7 +45,7 @@ impl Running {
 }
 
 /// 기본 출력 장치를 열고 튼다. 열렸는지 알 때까지 기다린다
-pub fn start(mut core: Box<EngineCore>, block: Block, faults: Faults) -> Start {
+pub fn start(mut core: Box<EngineCore>, block: Block, spare: u32, faults: Faults) -> Start {
     let stop = match Event::new() {
         Ok(event) => Arc::new(event),
         Err(e) => return Start::Failed(core, e.to_string()),
@@ -52,7 +54,7 @@ pub fn start(mut core: Box<EngineCore>, block: Block, faults: Faults) -> Start {
     // 장치가 열렸는지를 한 번 알리는 데만 쓴다. 소리를 내기 시작한 뒤에는 만지지 않는다
     let (tell, told) = mpsc::channel();
     let thread = thread::spawn(move || {
-        let mut port = match open(block, heard, faults) {
+        let mut port = match open(block, spare, heard, faults) {
             Ok(port) => port,
             Err(e) => {
                 let _ = tell.send(Err(e.to_string()));
@@ -62,7 +64,7 @@ pub fn start(mut core: Box<EngineCore>, block: Block, faults: Faults) -> Start {
         core.move_to(port.output.rate);
         let realtime = RealtimeThread::enter();
         core.meters().set_no_priority(!realtime.has_priority());
-        let started = port.output.start();
+        let started = port.output.start(port.written as u32);
         let _ = tell.send(match &started {
             Ok(()) => Ok(port.opened()),
             Err(e) => Err(e.to_string()),
@@ -89,11 +91,14 @@ pub fn start(mut core: Box<EngineCore>, block: Block, faults: Faults) -> Start {
     }
 }
 
-fn open(block: Block, stop: Arc<Event>, faults: Faults) -> windows_core::Result<Port> {
+fn open(block: Block, spare: u32, stop: Arc<Event>, faults: Faults) -> windows_core::Result<Port> {
     let com = Com::enter()?;
-    let output = Output::open(block.0)?;
+    let output = Output::open(block.0, !faults.effects)?;
+    // 장치 버퍼에 들어가는 만큼만 둔다
+    let spare = spare.min((output.buffer / output.period).saturating_sub(1));
     Ok(Port {
-        written: u64::from(output.period), // 틀 때 무음 한 블록을 먼저 넣는다
+        written: u64::from(output.period * (1 + spare)), // 틀 때 무음을 먼저 넣는다
+        spare,
         output,
         stop,
         faults,
@@ -108,6 +113,7 @@ struct Port {
     stop: Arc<Event>,
     faults: Faults,
     block: u64,
+    spare: u32,
     written: u64,
     /// 장치보다 나중에 사라져야 한다
     _com: Com,
@@ -122,6 +128,8 @@ impl Port {
             channels: o.channels,
             period: o.period,
             periods: o.periods,
+            raw: o.raw,
+            spare: self.spare,
         }
     }
 }
@@ -141,6 +149,10 @@ impl OutputPort for Port {
 
     fn period(&self) -> u32 {
         self.output.period
+    }
+
+    fn spare(&self) -> u32 {
+        self.spare
     }
 
     fn now(&self) -> Qpc {

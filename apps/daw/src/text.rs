@@ -21,11 +21,17 @@ pub const BAD_ARG: &str =
     "{arg}: 알 수 없는 옵션이거나 값이 잘못되었습니다. --help로 사용법을 확인하십시오.";
 pub const BAD_FILE: &str = "{path} 파일을 읽을 수 없습니다: {reason}";
 
-const OPTIONS: [(&str, &str); 8] = [
+pub const BAD_LOG: &str = "{path} 파일에 기록을 쓸 수 없습니다: {reason}";
+
+const OPTIONS: [(&str, &str); 11] = [
     ("--bpm 124", "BPM을 설정합니다(10~999, 기본 124)."),
     (
         "--block default|min|N",
         "Block 길이를 설정합니다(default, min 또는 샘플 수).",
+    ),
+    (
+        "--spare N",
+        "장치에 미리 넣어 둘 여분의 Block 수를 설정합니다(기본 0). 많을수록 덜 끊기고 그만큼 latency가 늘어납니다.",
     ),
     (
         "--kick FILE",
@@ -40,6 +46,10 @@ const OPTIONS: [(&str, &str); 8] = [
         "이 시간이 지나면 종료하고 측정값을 표시합니다.",
     ),
     (
+        "--log FILE",
+        "Block마다 측정한 시각을 CSV 파일로 기록합니다.",
+    ),
+    (
         "--test-skip N,N",
         "시험용입니다. 이 번호의 Block 쓰기를 일부러 건너뜁니다.",
     ),
@@ -50,6 +60,10 @@ const OPTIONS: [(&str, &str); 8] = [
     (
         "--test-mute",
         "시험용입니다. 소리를 계산만 하고 스피커로는 내지 않습니다.",
+    ),
+    (
+        "--test-effects",
+        "시험용입니다. Windows와 드라이버의 음향 효과를 거쳐 소리를 냅니다. 평소에는 거치지 않습니다.",
     ),
 ];
 

@@ -1,9 +1,13 @@
 use crate::audio::Opened;
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 use std::time::Duration;
+use tunedora_base::Qpc;
 use tunedora_base::hist::Histogram;
 use tunedora_base::rt::violations;
 use tunedora_engine::beat::Tempo;
-use tunedora_engine::{EngineCore, MeterBoard};
+use tunedora_engine::{BlockRecord, EngineCore, MeterBoard};
 
 /// 처음 이만큼은 끊김을 따로 센다. 다른 앱이 함께 뜨는 때라 믿을 수 없다
 pub const SETTLE: Duration = Duration::from_secs(10);
@@ -11,12 +15,14 @@ pub const SETTLE: Duration = Duration::from_secs(10);
 pub fn device(o: &Opened) -> String {
     let ms = |frames: u32| f64::from(frames) * 1e3 / f64::from(o.rate.max(1));
     format!(
-        "{}\n  {} Hz, {} ch, Block {} ({:.1} ms)  [default {}, step {}, min {}, max {}]",
+        "{}\n  {} Hz, {} ch, {}Block {} ({:.1} ms) x {}  [default {}, step {}, min {}, max {}]",
         o.name,
         o.rate,
         o.channels,
+        if o.raw { "RAW, " } else { "" },
         o.period,
         ms(o.period),
+        1 + o.spare,
         o.periods.default,
         o.periods.step,
         o.periods.min,
@@ -62,6 +68,28 @@ pub fn print(core: &EngineCore, m: &MeterBoard, settled: Option<u32>, midi_lost:
     if m.no_priority() {
         println!("{:<18}{:>10}", "Priority", "normal");
     }
+}
+
+/// 블록마다의 기록을 쉼표로 나눈 표로 적는다. 시각은 컴퓨터의 시계(QPC)를 ms로 바꾼 것이다
+pub fn write_log(path: &Path, blocks: &[BlockRecord]) -> io::Result<()> {
+    let mut f = BufWriter::new(File::create(path)?);
+    writeln!(f, "start,woke,done,padding,asked,played,written,gap")?;
+    let ms = |t: Qpc| t.0 as f64 / 1e6;
+    for b in blocks {
+        let done = b.done.map_or(String::new(), |t| format!("{:.3}", ms(t)));
+        writeln!(
+            f,
+            "{:.3},{:.3},{done},{},{:.3},{:.1},{},{}",
+            ms(b.start),
+            ms(b.woke),
+            b.padding,
+            ms(b.asked),
+            b.played,
+            b.written,
+            u8::from(b.gap)
+        )?;
+    }
+    f.flush()
 }
 
 fn row(name: &str, h: &Histogram) {
