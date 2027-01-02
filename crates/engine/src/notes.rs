@@ -41,6 +41,10 @@ impl ActiveNotes {
         self.len
     }
 
+    pub fn count(&self, want: impl Fn(&Note) -> bool) -> usize {
+        self.slots.iter().flatten().filter(|n| want(n)).count()
+    }
+
     /// 새 노트를 적는다. 자리가 없으면 가장 오래된 것을 빼서 함께 돌려준다
     pub fn start(
         &mut self,

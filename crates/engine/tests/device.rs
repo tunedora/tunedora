@@ -70,10 +70,12 @@ fn a_lost_device_gives_the_engine_back() {
     port.lost_at = 50;
     let (exit, mut r) = play(&mut port);
     assert_eq!(exit, Exit::Lost(Lost(-1)));
+    assert_eq!((r.meters.playing(), r.meters.notes()), (false, 0));
     // 다른 장치로 옮기면 처음부터 다시 튼다
     r.core.move_to(48_000);
     let mut port = FakePort::new(10);
+    let meters = std::sync::Arc::clone(&r.meters);
+    port.before_write = Box::new(move |n, _| assert_eq!(meters.playing(), n > 0));
     assert_eq!(run(&mut port, &mut r.core), Exit::Stopped);
     assert_eq!(port.heard[0], 1.0);
-    assert!(r.meters.playing());
 }

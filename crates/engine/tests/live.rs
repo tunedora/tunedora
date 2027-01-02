@@ -152,3 +152,124 @@ fn a_flood_of_keys_ends_clean() {
     assert!(h.silent_after_fade());
     assert_eq!(h.notes(), 0);
 }
+
+/// 셀 수는 0인데 소리가 남는 일이 없어야 한다
+fn gone(h: &mut Hands) -> bool {
+    h.turn();
+    h.silent_after_fade() && h.notes() == 0
+}
+
+#[test]
+fn press_and_release_on_one_sample_does_not_hang() {
+    let mut h = Hands::new();
+    h.send(3.0, ON);
+    h.send(3.0, OFF);
+    assert!(gone(&mut h));
+}
+
+#[test]
+fn a_tap_while_the_engine_was_late_does_not_hang() {
+    let mut h = Hands::new();
+    h.send(1.0, ON);
+    h.send(4.0, OFF);
+    h.block += 3; // 그동안 블록을 만들지 못했다
+    assert!(gone(&mut h));
+}
+
+#[test]
+fn all_notes_off_catches_notes_from_the_same_block() {
+    for ms in [1.0, 5.0] {
+        let mut h = Hands::new();
+        h.send(1.0, ON);
+        h.send(ms, [0xb0, 123, 0]);
+        assert!(gone(&mut h), "{ms}");
+    }
+}
+
+#[test]
+fn unplugging_drops_keys_that_were_not_read_yet() {
+    let mut h = Hands::new();
+    h.send(1.0, ON);
+    h.rig.control.push(ControlMsg::InputGone(0)).unwrap();
+    assert!(gone(&mut h));
+    // 블록을 넘어 미뤄 둔 것도 버린다
+    h.send(12.0, ON);
+    h.turn();
+    h.rig.control.push(ControlMsg::InputGone(0)).unwrap();
+    assert!(gone(&mut h));
+}
+
+#[test]
+fn a_key_after_the_block_began_waits_for_the_next_one() {
+    let mut h = Hands::new();
+    h.send(12.0, ON);
+    assert!(h.turn().iter().all(|s| *s == 0.0));
+    assert_eq!(h.turn().iter().position(|s| *s != 0.0), Some(96));
+    let live = h.rig.core.stats.live.max().as_secs_f64() * 1e3;
+    assert!((live - 35.0).abs() < 0.1, "{live}");
+}
+
+#[test]
+fn blocks_longer_than_the_engine_keep_the_delay_steady() {
+    const FRAMES: usize = 1920; // 192kHz에서 10ms
+    for at in [0, 500, 895, 1023, 1024, 1500, 1919] {
+        let mut r = rig(192_000, 124.0);
+        let mut out = vec![0.0; FRAMES * 2];
+        let mut block = |r: &mut Rig, n: i64| {
+            let start = Qpc(n * BLOCK_NS);
+            r.core.fill(&mut out, 2, BlockTime { start, heard: None });
+            out.chunks_exact(2).position(|f| f[0] != 0.0)
+        };
+        assert_eq!(block(&mut r, 1), None);
+        let msg = MidiMsg {
+            at: Qpc(BLOCK_NS).plus_frames(at, 192_000),
+            bytes: ON,
+        };
+        r.keys.push(msg).unwrap();
+        let found = block(&mut r, 2).unwrap() as i64;
+        assert!((found - at).abs() <= 1, "{at} -> {found}");
+    }
+}
+
+#[test]
+fn whatever_is_played_ends_in_silence() {
+    for seed in 1..=300u64 {
+        let mut h = Hands::new();
+        let (mut x, mut held) = (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), Vec::new());
+        let mut dice = |sides: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % sides
+        };
+        for _ in 0..60 {
+            let mut ms = 0.0;
+            for _ in 0..dice(6) {
+                ms += dice(5) as f64; // 같은 때에 겹치기도 하고 블록을 넘기도 한다
+                if dice(3) > 0 {
+                    let key = 60 + dice(4) as u8;
+                    held.push(key);
+                    h.send(ms, [0x90, key, 100]);
+                } else if let Some(key) = held.pop() {
+                    h.send(ms, [0x80, key, 0]);
+                }
+            }
+            match dice(40) {
+                0 => h.rig.control.push(ControlMsg::Panic).unwrap(),
+                1 => h.rig.control.push(ControlMsg::InputGone(0)).unwrap(),
+                2 => h.send(ms, [0xb0, 123, 0]),
+                3 => h.block += 3,
+                _ => {}
+            }
+            h.turn();
+            h.block += 2; // 블록을 넘긴 것이 다음 것과 뒤섞이지 않게 한다
+            h.turn();
+        }
+        for key in held {
+            h.send(0.0, [0x80, key, 0]);
+        }
+        h.turn();
+        assert!(h.silent_after_fade(), "{seed}");
+        assert_eq!(h.notes(), 0, "{seed}");
+    }
+}

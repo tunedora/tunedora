@@ -106,17 +106,36 @@ pub struct Stats {
     pub live: Histogram,
     /// 마감을 넘겨 쓴 블록 수
     pub late_blocks: u64,
+    /// 루프가 끝날 때까지 건반에서 떼지 않은 노트 수
+    pub held: usize,
 }
 
 #[derive(Copy, Clone)]
 struct Event {
     at: u32,
-    /// 같은 샘플이면 끄는 것이 먼저다
     on: bool,
     id: u32,
     live: bool,
     key: u8,
     gain: f32,
+}
+
+/// 미디 입력 하나
+struct Input {
+    queue: Consumer<MidiMsg>,
+    /// 읽어 보니 다음 블록의 것이어서 들고 있는 것
+    early: Option<MidiMsg>,
+}
+
+impl Input {
+    fn new(queue: Consumer<MidiMsg>) -> Self {
+        Self { queue, early: None }
+    }
+
+    fn discard(&mut self) {
+        self.early = None;
+        self.queue.drain().for_each(drop);
+    }
 }
 
 pub struct EngineCore {
@@ -126,7 +145,7 @@ pub struct EngineCore {
     live: Player,
     notes: ActiveNotes,
     control: Consumer<ControlMsg>,
-    inputs: Box<[Consumer<MidiMsg>]>,
+    inputs: Box<[Input]>,
     playing: bool,
     /// 곡의 처음부터 센 샘플
     position: u64,
@@ -134,7 +153,6 @@ pub struct EngineCore {
     next: u64,
     /// 만든 샘플을 모두 센 것. 멈추지도 뛰지도 않는다
     device_time: u64,
-    last_start: Option<Qpc>,
     events: Vec<Event>,
     mix: Box<[[f32; 2]]>,
     pub(crate) meters: Arc<MeterBoard>,
@@ -154,12 +172,11 @@ impl EngineCore {
             live: Player::new(s.live.0, s.live.2, s.live.1, s.rate),
             notes: ActiveNotes::default(),
             control: s.control,
-            inputs: s.inputs,
+            inputs: s.inputs.into_iter().map(Input::new).collect(),
             playing: false,
             position: 0,
             next: 0,
             device_time: 0,
-            last_start: None,
             events: Vec::with_capacity(MAX_EVENTS),
             mix: vec![[0.0; 2]; MAX_BLOCK].into(),
             meters: s.meters,
@@ -169,22 +186,30 @@ impl EngineCore {
 
     /// 다른 장치로 옮긴다. 메인이 엔진을 들고 있을 때만 부른다.
     ///
-    /// 울리던 것은 모두 그치고, 재생 중이었으면 처음부터 다시 튼다.
+    /// 재생 중이었으면 처음부터 다시 튼다.
     pub fn move_to(&mut self, rate: u32) {
         self.clock.rate = rate;
         self.pattern.set_rate(rate);
         self.live.set_rate(rate);
-        while self.notes.take_first(|_| true).is_some() {}
         // 장치가 없던 동안 들어온 건반은 버린다
-        self.inputs.iter_mut().for_each(discard);
-        self.rewind();
-        self.last_start = None;
+        self.inputs.iter_mut().for_each(Input::discard);
+        (self.position, self.next) = (0, 0);
+    }
+
+    /// 장치 루프가 끝났다. 더 만들 블록이 없으니 울리던 것을 모두 거둔다.
+    ///
+    /// 재생 중이었다는 것은 기억한다.
+    pub(crate) fn rest(&mut self) {
+        self.stats.held = self.notes.count(|n| n.source != Source::Pattern);
+        silence(&mut self.notes, [&mut self.pattern, &mut self.live]);
+        self.meters.playing.store(false, Relaxed);
+        self.meters.notes.store(0, Relaxed);
     }
 
     /// 다시 연 미디 입력의 큐를 꽂는다. 메인이 엔진을 들고 있을 때만 부른다
     pub fn set_input(&mut self, n: usize, queue: Consumer<MidiMsg>) {
         if let Some(old) = self.inputs.get_mut(n) {
-            *old = queue;
+            *old = Input::new(queue);
         }
     }
 
@@ -199,6 +224,8 @@ impl EngineCore {
     /// `out`을 채운다. 채널이 섞인 버퍼이고, 길면 나눠서 만든다
     pub fn fill(&mut self, out: &mut [f32], channels: usize, time: BlockTime) {
         let rate = self.clock.rate;
+        // 지난 장치 블록 동안 들어온 것을 이번에 낸다. 나눠서 만들어도 늦는 시간은 같다
+        let delay = (out.len() / channels.max(1)) as i64;
         let mut done = 0;
         for part in out.chunks_mut(MAX_BLOCK * channels.max(1)) {
             let frames = part.len() / channels.max(1);
@@ -208,26 +235,29 @@ impl EngineCore {
                     start: time.start.plus_frames(done, rate),
                     heard: time.heard.map(|t| t.plus_frames(done, rate)),
                 },
+                time.start.plus_frames(done - delay, rate),
             );
             spread(&self.mix[..frames], part, channels);
             done += frames as i64;
         }
     }
 
-    fn block(&mut self, frames: usize, time: BlockTime) {
+    /// `window`에 들어온 건반이 이 블록의 첫 샘플에 놓인다
+    fn block(&mut self, frames: usize, time: BlockTime, window: Qpc) {
         self.events.clear();
         self.read_control();
-        self.read_midi(frames, time);
+        self.read_midi(frames, time, window);
         self.read_plan(frames);
         self.end_notes(frames);
-        self.events.sort_unstable_by_key(|e| (e.at, e.on, e.id));
+        // 번호가 작은 것이 먼저 켠 노트다. 같은 샘플이면 앞 노트를 끄고 새 노트를 켠다.
+        // 한 노트를 켜고 끄는 것이 같은 샘플이면 켜는 것이 먼저다. 뒤집히면 끌 것이 없어 영영 울린다
+        self.events.sort_unstable_by_key(|e| (e.at, e.id, !e.on));
         self.sound(frames);
 
         if self.playing {
             self.position += frames as u64;
         }
         self.device_time += frames as u64;
-        self.last_start = Some(time.start);
 
         let m = &self.meters;
         m.playing.store(self.playing, Relaxed);
@@ -254,42 +284,42 @@ impl EngineCore {
                     self.pattern.hush();
                 }
                 ControlMsg::Panic => {
-                    while self.notes.take_first(|_| true).is_some() {}
-                    self.pattern.hush();
-                    self.live.hush();
+                    silence(&mut self.notes, [&mut self.pattern, &mut self.live]);
                     // 아직 읽지 않은 건반이 패닉 뒤에 다시 울리면 안 된다
-                    self.inputs.iter_mut().for_each(discard);
+                    self.inputs.iter_mut().for_each(Input::discard);
                 }
                 ControlMsg::InputGone(input) => {
                     let from = Source::Live(input);
                     while let Some(n) = self.notes.take_first(|n| n.source == from) {
                         self.live.off(n.id);
                     }
+                    // 아직 읽지 않은 누르기가 남아 있으면 뗄 사람이 없다
+                    if let Some(input) = self.inputs.get_mut(usize::from(input)) {
+                        input.discard();
+                    }
                 }
             }
         }
     }
 
-    fn rewind(&mut self) {
-        (self.position, self.next) = (0, 0);
-    }
-
-    /// 지난 블록 동안 들어온 것을 이번 블록의 같은 자리에 놓는다. 늦는 시간이 늘 한 블록이다
-    fn read_midi(&mut self, frames: usize, time: BlockTime) {
+    /// 들어온 것을 블록 안의 자리에 놓는다. 늦는 시간이 늘 장치 블록 하나다
+    fn read_midi(&mut self, frames: usize, time: BlockTime, window: Qpc) {
         let rate = self.clock.rate;
-        let window = self
-            .last_start
-            .unwrap_or_else(|| time.start.plus_frames(-(frames as i64), rate));
-        for (input, q) in self.inputs.iter_mut().enumerate() {
+        for (input, Input { queue, early }) in self.inputs.iter_mut().enumerate() {
             let input = input as u8;
+            let mut messages = queue.drain();
             // 자리가 모자라면 큐에 둔 채 다음 블록에 마저 읽는다
-            let mut room = MIDI_EVENTS.saturating_sub(self.events.len());
-            let mut messages = q.drain();
-            while room > 0 {
-                let Some(msg) = messages.next() else { break };
-                room -= 1;
+            while self.events.len() < MIDI_EVENTS {
+                let Some(msg) = early.take().or_else(|| messages.next()) else {
+                    break;
+                };
                 let at = msg.at.frames_since(window, rate);
-                let at = at.clamp(0, frames.saturating_sub(1) as i64) as u32;
+                if at >= frames as i64 {
+                    *early = Some(msg);
+                    break;
+                }
+                // 엔진이 밀려서 벌써 지난 것은 바로 낸다
+                let at = at.max(0) as u32;
                 match msg.event() {
                     Some(MidiEvent::NoteOn {
                         channel,
@@ -307,7 +337,6 @@ impl EngineCore {
                             key,
                             gain: f32::from(velocity) / 127.0,
                         });
-                        room = room.saturating_sub(usize::from(lost.is_some()));
                         if let Some(heard) = time.heard {
                             let sounds = heard.plus_frames(i64::from(at), rate);
                             self.stats.live.add(sounds.since(msg.at));
@@ -326,7 +355,7 @@ impl EngineCore {
                             .notes
                             .take_first(|n| (n.source, n.channel) == (from, channel))
                         {
-                            self.live.off(n.id);
+                            push_off(&mut self.events, at, Some(n));
                         }
                     }
                     None => {}
@@ -338,7 +367,7 @@ impl EngineCore {
     /// 이번 블록에서 시작하는 패턴 노트
     fn read_plan(&mut self, frames: usize) {
         let count = self.plan.notes.len() as u64;
-        if !self.playing || count == 0 {
+        if !self.playing || count == 0 || self.plan.length == 0 {
             return;
         }
         let end = self.position + frames as u64;
@@ -408,10 +437,12 @@ impl EngineCore {
     }
 }
 
-fn discard(q: &mut Consumer<MidiMsg>) {
-    q.drain().for_each(drop);
+fn silence(notes: &mut ActiveNotes, players: [&mut Player; 2]) {
+    while notes.take_first(|_| true).is_some() {}
+    players.into_iter().for_each(Player::hush);
 }
 
+/// 자리는 늘 있다. 미디가 1,279개, 패턴까지 1,792개를 넘지 않고 끝낼 노트는 많아야 256개다
 fn push_off(events: &mut Vec<Event>, at: u32, note: Option<crate::notes::Note>) {
     if let Some(n) = note
         && events.len() < MAX_EVENTS

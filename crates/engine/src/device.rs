@@ -53,10 +53,9 @@ pub enum Exit {
 /// 멈추라고 할 때까지 돈다. 안에서는 할당하지도 락을 잡지도 않는다
 pub fn run(port: &mut impl OutputPort, core: &mut EngineCore) -> Exit {
     let _rt = RtScope::enter();
-    match turn(port, core) {
-        Ok(exit) => exit,
-        Err(lost) => Exit::Lost(lost),
-    }
+    let exit = turn(port, core).unwrap_or_else(Exit::Lost);
+    core.rest();
+    exit
 }
 
 fn turn(port: &mut impl OutputPort, core: &mut EngineCore) -> Result<Exit, Lost> {
@@ -156,12 +155,16 @@ pub struct GapWatch {
     rate: f64,
     behind: Option<f64>,
     settle: u32,
+    /// 위치가 앞으로 튄 채로 지난 블록 수
+    ahead: u32,
 }
 
 /// 이보다 많이 밀리면 끊긴 것이다. 정상일 때의 흔들림은 0.1ms쯤이다 `[측정]`
 const GAP_MS: f64 = 1.0;
 /// 처음 몇 블록은 위치가 자리를 잡는 중이다
 const SETTLE: u32 = 8;
+/// 이만큼 지나도 돌아오지 않으면 그것을 보통으로 본다. 그러지 않으면 그 뒤로 끊긴 것을 놓친다
+const AHEAD: u32 = 50;
 
 impl GapWatch {
     pub fn new(rate: u32) -> Self {
@@ -169,6 +172,7 @@ impl GapWatch {
             rate: f64::from(rate.max(1)),
             behind: None,
             settle: SETTLE,
+            ahead: 0,
         }
     }
 
@@ -191,6 +195,11 @@ impl GapWatch {
         // 끊긴 동안 위치가 잠깐 앞으로 튀는 장치가 있다. 그것은 따라가지 않는다.
         if moved.abs() <= GAP_MS {
             self.behind = Some(usual + moved * 0.05);
+            self.ahead = 0;
+        } else if self.ahead < AHEAD {
+            self.ahead += 1;
+        } else {
+            self.behind = Some(now);
         }
         false
     }
@@ -271,5 +280,25 @@ mod tests {
             };
             assert!(!g.gap(c), "{n}");
         }
+    }
+
+    #[test]
+    fn a_position_that_jumped_ahead_for_good_becomes_normal() {
+        let mut w = GapWatch::new(48_000);
+        let mut gaps = |from: i64, to: i64, ahead: i64| {
+            (from..to)
+                .filter(|n| {
+                    w.gap(StreamClock {
+                        played: ((n + 1) * 480 + ahead * 48) as f64,
+                        at: Qpc(n * 10 * MS),
+                        written: 0,
+                    })
+                })
+                .count()
+        };
+        assert_eq!(gaps(0, 100, 0), 0);
+        assert_eq!(gaps(100, 200, 20), 0);
+        // 거기서 다시 5ms 밀리면 끊긴 것이다
+        assert_eq!(gaps(200, 300, 15), 1);
     }
 }
