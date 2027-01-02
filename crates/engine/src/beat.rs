@@ -1,6 +1,8 @@
 //! 박자에서 샘플 자리를 구한다.
 
-pub const TICKS_PER_BEAT: u64 = 960;
+/// 2^7·3^2·5·7. 3, 5, 7, 9잇단이 모두 딱 떨어지고, 한 박이 96, 480, 960, 1920칸인 파일을
+/// 반올림 없이 옮길 수 있다
+pub const TICKS_PER_BEAT: u64 = 40_320;
 
 /// 1분에 몇 박인지. 1000분의 1 단위라 계산이 정수로 떨어진다
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
