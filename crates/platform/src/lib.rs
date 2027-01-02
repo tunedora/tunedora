@@ -4,7 +4,9 @@
 pub mod audio;
 pub mod console;
 pub mod event;
+pub mod file;
 pub mod midi;
+pub mod recovery;
 pub mod thread;
 mod time;
 

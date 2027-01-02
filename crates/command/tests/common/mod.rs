@@ -34,6 +34,7 @@ pub fn asset(name: &str) -> Asset {
         frames: 20_000,
         rate: 44_100,
         channels: 2,
+        extra: Default::default(),
     }
 }
 

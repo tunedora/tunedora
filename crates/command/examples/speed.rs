@@ -60,7 +60,7 @@ fn main() {
             let part = e.project().patterns().get(p).and_then(|p| p.parts.get(c));
             let all: Vec<NoteRef> = part
                 .iter()
-                .flat_map(|p| p.notes.iter())
+                .flat_map(|p| p.notes().iter())
                 .map(|n| n.place())
                 .collect();
             let skip = (round as usize * 7919) % (all.len() - count + 1);
@@ -98,4 +98,16 @@ fn main() {
             mid.2 / 1024
         );
     }
+
+    let began = Instant::now();
+    let json = e.project().to_json().expect("적을 수 있다");
+    let wrote = began.elapsed();
+    let began = Instant::now();
+    let back = Project::from_json(&json).expect("읽을 수 있다");
+    let read = began.elapsed();
+    assert!(back == *e.project());
+    println!(
+        "적기 {wrote:?}, 읽고 검사하기 {read:?}, {}KB",
+        json.len() / 1024
+    );
 }

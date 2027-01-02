@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 /// 곡 안에서 하나뿐인 번호. 지운 것의 번호를 다시 쓰지 않는다
 pub trait Id: Copy + Ord {
     /// 오류에 적을 이름
@@ -9,7 +11,9 @@ pub trait Id: Copy + Ord {
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident $kind:literal)*) => {$(
         $(#[$doc])*
-        #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(
+            Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
         pub struct $name(pub u64);
 
         impl Id for $name {

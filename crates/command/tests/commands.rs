@@ -116,7 +116,7 @@ fn swapping_the_sample_changes_every_placed_clip() {
     let p = e.project();
     assert_eq!(
         p.channels().get(kick).unwrap().source,
-        Source::Sample(better)
+        Source::sample(better)
     );
     let on_kick = |s: &ClipSource| matches!(s, ClipSource::Audio(a) if a.channel == kick);
     assert_eq!(
@@ -184,7 +184,7 @@ fn notes_move_by_taking_them_out_and_putting_them_back() {
         let p = e.project().patterns().get(beat).unwrap();
         let part = p.parts.get(hat);
         part.map_or(vec![], |p| {
-            p.notes.iter().map(|n| (n.at.0, n.id.get())).collect()
+            p.notes().iter().map(|n| (n.at.0, n.id.get())).collect()
         })
     };
     let before = notes(&e);
@@ -294,7 +294,7 @@ fn a_shorter_pattern_keeps_its_hidden_notes() {
     .unwrap();
     let (bass, id) = (done.id(A).unwrap(), done.id::<PatternId>(B).unwrap());
     let pattern = e.project().patterns().get(id).unwrap();
-    assert_eq!(pattern.parts.get(bass).unwrap().notes.len(), 1);
+    assert_eq!(pattern.parts.get(bass).unwrap().notes().len(), 1);
 }
 
 #[test]
@@ -459,7 +459,7 @@ fn new_notes_come_back_with_their_ids() {
     ];
     let done = run(&mut e, commands).unwrap();
     let pattern = e.project().patterns().get(done.id(B).unwrap()).unwrap();
-    let notes = &pattern.parts.get(done.id(A).unwrap()).unwrap().notes;
+    let notes = pattern.parts.get(done.id(A).unwrap()).unwrap().notes();
     let (late, early) = (done.notes[0], done.notes[1]);
     assert!(notes.iter().map(|n| n.id).eq([early, late]));
 }

@@ -1,5 +1,6 @@
 use crate::TempId;
 use std::{error, fmt};
+use tunedora_model::limits::OutOfRange;
 use tunedora_model::{InsertId, NoteRef};
 
 /// 묶음을 적용하지 못한 까닭. 곡은 그대로다
@@ -42,6 +43,17 @@ pub enum Fault {
     NoSample,
     /// 이 종류의 클립에는 없는 칸이다
     WrongClip,
+}
+
+impl From<OutOfRange> for Fault {
+    fn from(o: OutOfRange) -> Self {
+        Self::OutOfRange {
+            what: o.what,
+            min: o.min,
+            max: o.max,
+            got: o.got,
+        }
+    }
 }
 
 impl fmt::Display for CommandError {

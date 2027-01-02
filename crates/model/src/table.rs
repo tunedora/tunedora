@@ -72,6 +72,22 @@ impl<K, V> Table<K, V> {
 }
 
 impl<K: Copy + Ord, V> Table<K, V> {
+    /// 한꺼번에 만든다. 번호가 겹치면 그 번호를 돌려준다
+    pub(crate) fn from_rows(mut rows: Vec<(K, V)>) -> Result<Self, K> {
+        rows.sort_by_key(|(k, _)| *k);
+        if let Some(two) = rows.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(two[0].0);
+        }
+        let mut chunks = Vec::with_capacity(rows.len().div_ceil(CHUNK));
+        let mut rows = rows.into_iter().peekable();
+        while rows.peek().is_some() {
+            chunks.push(rows.by_ref().take(CHUNK).collect());
+        }
+        Ok(Self {
+            chunks: chunks.into(),
+        })
+    }
+
     /// `key`가 있거나 들어갈 청크
     fn chunk_of(&self, key: K) -> usize {
         let after = |c: &Chunk<K, V>| c.last().is_some_and(|(last, _)| *last < key);
@@ -229,6 +245,24 @@ mod tests {
         table.retain(|k, _| k % 3 == 0);
         map.retain(|k, _| k % 3 == 0);
         assert!(table.iter().eq(&map));
+    }
+
+    #[test]
+    fn many_rows_at_once() {
+        let rows = |n: u64| (0..n).map(|k| ((k * 7919) % n, k)).collect::<Vec<_>>();
+        for n in [0, 1, 64, 65, 1000] {
+            let table = Table::from_rows(rows(n)).unwrap();
+            let mut slow = Table::default();
+            rows(n).into_iter().for_each(|(k, v)| slow.set(k, v));
+            assert!(table == slow && table.len() as u64 == n);
+            assert!(
+                table
+                    .chunks
+                    .iter()
+                    .all(|c| !c.is_empty() && c.len() <= CHUNK)
+            );
+        }
+        assert_eq!(Table::from_rows(vec![(3, 0), (5, 1), (3, 2)]), Err(3));
     }
 
     #[test]

@@ -1,5 +1,12 @@
+use crate::extra::{Extra, Unknown};
+use crate::file::{flicks, flicks_or_end, hex, is_default, is_one, one, ticks};
 use crate::table::Cost;
-use crate::{AssetId, ChannelId, ClipId, InsertId, LaneId, NoteList, Ordered, PatternId, Table};
+use crate::{
+    AssetId, ChannelId, ClipId, InsertId, LaneId, Note, NoteId, NoteList, NoteRef, Ordered,
+    PatternId, Table,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use tunedora_base::{Flicks, Tempo, Ticks};
 
@@ -10,6 +17,8 @@ use tunedora_base::{Flicks, Tempo, Ticks};
 pub struct Project {
     pub(crate) rev: u64,
     pub(crate) next_id: u64,
+    /// 읽은 파일의 형식 번호. 나중 판의 칸을 지닌 채 낮춰 적지 않는다
+    pub(crate) minor: u32,
     pub(crate) channels: Ordered<ChannelId, Channel>,
     pub(crate) patterns: Ordered<PatternId, Pattern>,
     pub(crate) lanes: Ordered<LaneId, Lane>,
@@ -19,6 +28,7 @@ pub struct Project {
     pub(crate) assets: Table<AssetId, Asset>,
     pub(crate) tempo: Tempo,
     pub(crate) signature: Signature,
+    pub(crate) extra: Extra,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -33,110 +43,211 @@ pub struct Signature {
 
 /// 소리 내는 것 하나. 패턴으로 치든 줄에 바로 놓든 소리는 채널에 속한다. 그래서 백 번 놓은 킥도
 /// 음량을 한 번만 만지면 되고, 바꿔 끼우면 모두 바뀐다
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Channel {
     pub name: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub source: Source,
     /// 나가는 인서트. 없으면 어디로도 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<InsertId>,
     /// 곱하는 값. 1이 그대로다
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub gain: f32,
     /// -1(왼쪽)~1
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pan: f32,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub muted: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// 채널이 무엇으로 소리를 내는가
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Source {
     #[default]
     Empty,
-    Sample(AssetId),
+    Sample(SampleSource),
+    Unknown(Unknown),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampleSource {
+    pub asset: AssetId,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Source {
+    pub fn sample(asset: AssetId) -> Self {
+        let extra = Extra::default();
+        Self::Sample(SampleSource { asset, extra })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pattern {
     pub name: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
+    #[serde(with = "ticks")]
     pub len: Ticks,
     /// 채널마다의 노트
+    #[serde(default, skip_serializing_if = "is_default")]
     pub parts: Table<ChannelId, Part>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// 패턴 안에서 채널 하나가 칠 것
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Part {
-    pub notes: NoteList,
+    notes: NoteList,
+    /// 모르는 칸이 있는 노트는 드물다. 그런 것만 따로 든다
+    note_extra: Option<Arc<BTreeMap<NoteId, Extra>>>,
+    pub extra: Extra,
+}
+
+impl Part {
+    pub(crate) fn new(notes: NoteList, note_extra: BTreeMap<NoteId, Extra>, extra: Extra) -> Self {
+        Self {
+            notes,
+            note_extra: (!note_extra.is_empty()).then(|| Arc::new(note_extra)),
+            extra,
+        }
+    }
+
+    pub fn notes(&self) -> &NoteList {
+        &self.notes
+    }
+
+    pub(crate) fn note_extra(&self, id: NoteId) -> Option<&Extra> {
+        self.note_extra.as_ref()?.get(&id)
+    }
+
+    /// 빼고 넣는다. 뺀 번호로 다시 넣은 노트는 모르는 칸을 그대로 지닌다.
+    ///
+    /// 뺄 것 가운데 없는 것이 있으면 아무것도 하지 않고 그것을 돌려준다.
+    pub fn edit(&mut self, remove: &[NoteRef], add: &[Note]) -> Result<(), NoteRef> {
+        self.notes.edit(remove, add)?;
+        if let Some(extra) = &mut self.note_extra {
+            let back: HashSet<NoteId> = add.iter().map(|n| n.id).collect();
+            let gone = |id: &NoteId| !back.contains(id) && extra.contains_key(id);
+            let gone: Vec<NoteId> = remove.iter().map(|r| r.id).filter(gone).collect();
+            if !gone.is_empty() {
+                let map = Arc::make_mut(extra);
+                gone.iter().for_each(|id| drop(map.remove(id)));
+            }
+            if extra.is_empty() {
+                self.note_extra = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 플레이리스트의 줄. 소리와 묶이지 않는다. 아무 줄에나 아무 클립을 놓는다
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lane {
     pub name: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub muted: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub lane: LaneId,
     /// 곡의 처음부터
+    #[serde(with = "ticks")]
     pub at: Ticks,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub muted: bool,
     pub source: ClipSource,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipSource {
     Pattern(PatternClip),
     Audio(AudioClip),
+    Unknown(Unknown),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PatternClip {
     pub pattern: PatternId,
     /// 패턴의 어디부터인가
+    #[serde(with = "ticks")]
     pub from: Ticks,
     /// 패턴보다 길면 되풀이한다
+    #[serde(with = "ticks")]
     pub len: Ticks,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// 줄에 바로 놓은 소리. 길이는 시간이라서 템포를 바꿔도 소리는 그대로다
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioClip {
     /// 그 채널의 샘플을 튼다
     pub channel: ChannelId,
     /// 샘플의 어디부터 어디 앞까지인가. 샘플보다 길면 그만큼은 소리가 없다
+    #[serde(with = "flicks")]
     pub from: Flicks,
     /// 없으면 끝까지다. 길이가 다른 샘플로 바꿔 끼워도 끝까지 튼다
+    #[serde(
+        default,
+        with = "flicks_or_end",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub to: Option<Flicks>,
     /// 채널의 음량에 더 곱한다
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub gain: f32,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// 믹서의 칸 하나
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Insert {
     pub name: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
     /// 다음으로 보낼 곳. 마스터에는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<InsertId>,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub gain: f32,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pan: f32,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub muted: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// 소리 파일 하나가 어디 있는지. 내용은 곡 밖에 있다
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Asset {
     pub name: Arc<str>,
     pub path: Arc<str>,
     /// 내용의 SHA-256
+    #[serde(with = "hex")]
     pub hash: [u8; 32],
     pub frames: u64,
     pub rate: u32,
     pub channels: u16,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 impl Project {
@@ -151,6 +262,7 @@ impl Project {
         Self {
             rev: 0,
             next_id: 2,
+            minor: 0,
             channels: Ordered::default(),
             patterns: Ordered::default(),
             lanes: Ordered::default(),
@@ -160,6 +272,7 @@ impl Project {
             assets: Table::default(),
             tempo: Tempo::HOUSE,
             signature: Signature { beats: 4, unit: 4 },
+            extra: Extra::default(),
         }
     }
 
@@ -230,6 +343,7 @@ impl PartialEq for Project {
             && self.assets == o.assets
             && self.tempo == o.tempo
             && self.signature == o.signature
+            && self.extra == o.extra
     }
 }
 
@@ -243,6 +357,7 @@ impl Default for Channel {
             gain: 1.0,
             pan: 0.0,
             muted: false,
+            extra: Extra::default(),
         }
     }
 }
@@ -256,6 +371,7 @@ impl Default for Insert {
             gain: 1.0,
             pan: 0.0,
             muted: false,
+            extra: Extra::default(),
         }
     }
 }
@@ -279,7 +395,15 @@ impl Cost for Pattern {
 
 impl Cost for Part {
     fn beyond(&self, other: Option<&Self>) -> usize {
-        self.notes.beyond(other.map(|o| &o.notes))
+        /// 모르는 칸이 붙은 노트 하나에 드는 바이트. 칸은 함께 쓰므로 표의 한 칸이다. 어림한 값이다
+        const EACH: usize = 50;
+        let shared = |extra: &Arc<_>| {
+            let twin = other.and_then(|o| o.note_extra.as_ref());
+            twin.is_some_and(|t| Arc::ptr_eq(extra, t))
+        };
+        let extra = self.note_extra.as_ref().filter(|e| !shared(e));
+        let extra = extra.map_or(0, |e| e.len() * EACH);
+        extra + self.notes.beyond(other.map(|o| &o.notes))
     }
 }
 

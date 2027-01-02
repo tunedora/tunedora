@@ -4,23 +4,13 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tunedora_base::{FLICKS_PER_SECOND, Flicks, TICKS_PER_BEAT, Tempo, Ticks};
+use tunedora_base::{Tempo, Ticks};
 use tunedora_model::edit::Draft;
+use tunedora_model::limits::{self, OutOfRange};
 use tunedora_model::{
-    Asset, AssetId, AudioClip, Channel, ChannelId, Clip, ClipId, ClipSource, Id, Insert, InsertId,
-    Lane, LaneId, Note, NoteId, NoteRef, Pattern, PatternClip, PatternId, Project, Signature,
-    Source,
+    AssetId, AudioClip, Channel, ChannelId, Clip, ClipId, ClipSource, Id, Insert, InsertId, Lane,
+    LaneId, Note, NoteId, NoteRef, Pattern, PatternClip, PatternId, Project, Source,
 };
-
-/// 곡의 끝. 여기까지면 어떤 계산도 넘치지 않는다. 124 BPM으로 석 달쯤이다
-const LAST: u64 = 1 << 39;
-/// 가장 긴 소리. 나흘쯤이다
-const LAST_SECOND: u64 = 1 << 18;
-/// 가장 짧은 패턴. 한 박의 32분의 1. 더 짧으면 되풀이하는 수가 끝없이 는다
-const SHORTEST_PATTERN: u64 = TICKS_PER_BEAT / 32;
-/// +12dB
-const MAX_GAIN: f32 = 4.0;
-const MAX_NAME: usize = 200;
 
 /// 묶음 하나를 적용하는 동안의 상태
 pub(crate) struct Apply {
@@ -45,7 +35,7 @@ impl Apply {
     pub fn run(&mut self, command: Command) -> Result {
         match command {
             Command::AddAsset { temp, asset } => {
-                check_asset(&asset)?;
+                limits::asset(&asset)?;
                 let assets = self.draft.project().assets();
                 // 같은 소리를 다시 넣으면 있던 것을 쓴다
                 let same = assets.iter().find(|(_, a)| a.hash == asset.hash);
@@ -100,8 +90,9 @@ impl Apply {
                 let pattern = Pattern {
                     name: checked_name(name)?,
                     color: None,
-                    len: pattern_length(len)?,
+                    len: checked(len, limits::pattern_length)?,
                     parts: Default::default(),
+                    extra: Default::default(),
                 };
                 let id: PatternId = self.make(temp)?;
                 self.draft.patterns().insert(id, pattern, at);
@@ -129,7 +120,7 @@ impl Apply {
                         self.draft.patterns().change(id, |p| p.color = color);
                     }
                     PatternSet::Len(len) => {
-                        let len = pattern_length(len)?;
+                        let len = checked(len, limits::pattern_length)?;
                         self.draft.patterns().change(id, |p| p.len = len);
                     }
                 }
@@ -157,6 +148,7 @@ impl Apply {
                     name: checked_name(name)?,
                     color: None,
                     muted: false,
+                    extra: Default::default(),
                 };
                 let id: LaneId = self.make(temp)?;
                 self.draft.lanes().insert(id, lane, at);
@@ -197,6 +189,7 @@ impl Apply {
                     at: moment("clip position", at)?,
                     muted: false,
                     source: self.source(source)?,
+                    extra: Default::default(),
                 };
                 let id: ClipId = self.make(temp)?;
                 self.draft.clips().set(id, clip);
@@ -235,17 +228,8 @@ impl Apply {
                 self.draft.set_tempo(tempo);
             }
             Command::SetSignature(s) => {
-                range("beats in a bar", f64::from(s.beats), 1.0, 32.0)?;
-                range("beat unit", f64::from(s.unit), 1.0, 32.0)?;
-                if !s.unit.is_power_of_two() {
-                    return Err(Fault::OutOfRange {
-                        what: "beat unit",
-                        min: 1.0,
-                        max: 32.0,
-                        got: f64::from(s.unit),
-                    });
-                }
-                self.draft.set_signature(Signature { ..s });
+                limits::signature(s)?;
+                self.draft.set_signature(s);
             }
         }
         Ok(())
@@ -261,18 +245,21 @@ impl Apply {
             ChannelSet::Color(color) => Box::new(move |c| c.color = color),
             ChannelSet::Sample(asset) => {
                 let asset = self.find(asset, |p, k| p.assets().contains(k))?;
-                Box::new(move |c| c.source = Source::Sample(asset))
+                Box::new(move |c| match &mut c.source {
+                    Source::Sample(s) => s.asset = asset,
+                    other => *other = Source::sample(asset),
+                })
             }
             ChannelSet::Out(out) => {
                 let out = out.map(|o| self.insert(o)).transpose()?;
                 Box::new(move |c| c.out = out)
             }
             ChannelSet::Gain(gain) => {
-                let gain = volume(gain)?;
+                let gain = checked(gain, limits::gain)?;
                 Box::new(move |c| c.gain = gain)
             }
             ChannelSet::Pan(pan) => {
-                let pan = float("pan", pan, -1.0, 1.0)?;
+                let pan = checked(pan, limits::pan)?;
                 Box::new(move |c| c.pan = pan)
             }
             ChannelSet::Muted(muted) => Box::new(move |c| c.muted = muted),
@@ -301,26 +288,26 @@ impl Apply {
                 Some(id) if free.remove(&id) => id,
                 Some(id) => return Err(Fault::NoteIdInUse(id.get())),
                 None => {
-                    let id = self.draft.new_id();
+                    let id = self.draft.new_id()?;
                     self.notes.push(id);
                     id
                 }
             };
-            range("key", f64::from(n.key), 0.0, 127.0)?;
+            limits::key(n.key)?;
             notes.push(Note {
                 id,
                 at: moment("note position", n.at)?,
                 len: length("note length", n.len)?,
                 key: n.key,
-                vel: float("velocity", n.vel, 0.0, 1.0)?,
+                vel: checked(n.vel, limits::velocity)?,
                 muted: n.muted,
             });
         }
         let mut result = Ok(());
         self.draft.patterns().change(pattern, |p| {
             let mut part = p.parts.get(channel).cloned().unwrap_or_default();
-            result = part.notes.edit(remove, &notes);
-            if part.notes.is_empty() {
+            result = part.edit(remove, &notes);
+            if part.notes().is_empty() && part.extra.is_empty() {
                 p.parts.remove(channel);
             } else {
                 p.parts.set(channel, part);
@@ -335,6 +322,7 @@ impl Apply {
                 pattern: self.pattern(pattern)?,
                 from: moment("clip start", from)?,
                 len: length("clip length", len)?,
+                extra: Default::default(),
             }),
             NewSource::Audio {
                 channel,
@@ -347,12 +335,13 @@ impl Apply {
                 if !found.is_some_and(|c| matches!(c.source, Source::Sample(_))) {
                     return Err(Fault::NoSample);
                 }
-                cut(from, to)?;
+                limits::cut(from, to)?;
                 ClipSource::Audio(AudioClip {
                     channel,
                     from,
                     to,
-                    gain: volume(gain)?,
+                    gain: checked(gain, limits::gain)?,
+                    extra: Default::default(),
                 })
             }
         })
@@ -372,10 +361,10 @@ impl Apply {
                 p.len = length("clip length", len)?;
             }
             (ClipSet::Trim { from, to }, ClipSource::Audio(a)) => {
-                cut(from, to)?;
+                limits::cut(from, to)?;
                 (a.from, a.to) = (from, to);
             }
-            (ClipSet::Gain(gain), ClipSource::Audio(a)) => a.gain = volume(gain)?,
+            (ClipSet::Gain(gain), ClipSource::Audio(a)) => a.gain = checked(gain, limits::gain)?,
             _ => return Err(Fault::WrongClip),
         }
         self.draft.clips().set(id, clip);
@@ -407,11 +396,11 @@ impl Apply {
                 Box::new(move |i| i.out = out)
             }
             InsertSet::Gain(gain) => {
-                let gain = volume(gain)?;
+                let gain = checked(gain, limits::gain)?;
                 Box::new(move |i| i.gain = gain)
             }
             InsertSet::Pan(pan) => {
-                let pan = float("pan", pan, -1.0, 1.0)?;
+                let pan = checked(pan, limits::pan)?;
                 Box::new(move |i| i.pan = pan)
             }
             InsertSet::Muted(muted) => Box::new(move |i| i.muted = muted),
@@ -446,7 +435,7 @@ impl Apply {
 
     /// 새 번호를 하나 만들어 임시 이름에 묶는다
     fn make<K: Id>(&mut self, temp: TempId) -> Result<K> {
-        let id: K = self.draft.new_id();
+        let id: K = self.draft.new_id()?;
         self.name(temp, id)?;
         Ok(id)
     }
@@ -501,61 +490,23 @@ impl Apply {
     }
 }
 
-/// NaN도 여기서 걸린다
-fn range(what: &'static str, got: f64, min: f64, max: f64) -> Result {
-    if (min..=max).contains(&got) {
-        return Ok(());
-    }
-    Err(Fault::OutOfRange {
-        what,
-        min,
-        max,
-        got,
-    })
-}
-
-fn float(what: &'static str, got: f32, min: f32, max: f32) -> Result<f32> {
-    range(what, got.into(), min.into(), max.into()).map(|()| got)
-}
-
-fn volume(gain: f32) -> Result<f32> {
-    float("gain", gain, 0.0, MAX_GAIN)
+/// 통과하면 그 값을 돌려준다
+fn checked<T: Copy>(value: T, limit: fn(T) -> std::result::Result<(), OutOfRange>) -> Result<T> {
+    limit(value)?;
+    Ok(value)
 }
 
 fn moment(what: &'static str, t: Ticks) -> Result<Ticks> {
-    range(what, t.0 as f64, 0.0, LAST as f64).map(|()| t)
+    limits::moment(what, t)?;
+    Ok(t)
 }
 
 fn length(what: &'static str, t: Ticks) -> Result<Ticks> {
-    range(what, t.0 as f64, 1.0, LAST as f64).map(|()| t)
-}
-
-fn pattern_length(t: Ticks) -> Result<Ticks> {
-    let (shortest, last) = (SHORTEST_PATTERN as f64, LAST as f64);
-    range("pattern length", t.0 as f64, shortest, last).map(|()| t)
-}
-
-fn check_asset(a: &Asset) -> Result {
-    let length = |s: &str| s.chars().count() as f64;
-    range("name length", length(&a.name), 0.0, MAX_NAME as f64)?;
-    range("path length", length(&a.path), 1.0, 32_767.0)?;
-    range("sample rate", f64::from(a.rate), 1_000.0, 1_000_000.0)?;
-    range("channels", f64::from(a.channels), 1.0, 64.0)?;
-    range("sample length", a.frames as f64, 1.0, LAST as f64)
-}
-
-/// 비어 있거나 뒤집힌 조각은 없다
-fn cut(from: Flicks, to: Option<Flicks>) -> Result {
-    let last = (LAST_SECOND * FLICKS_PER_SECOND) as f64;
-    range("clip start", from.0 as f64, 0.0, last)?;
-    match to {
-        Some(to) => range("clip end", to.0 as f64, from.0 as f64 + 1.0, last),
-        None => Ok(()),
-    }
+    limits::length(what, t)?;
+    Ok(t)
 }
 
 fn checked_name(name: String) -> Result<Arc<str>> {
-    let length = name.chars().count();
-    range("name length", length as f64, 0.0, MAX_NAME as f64)?;
+    limits::name(&name)?;
     Ok(name.into())
 }
