@@ -577,6 +577,9 @@ dependencies = [
 [[package]]
 name = "tunedora-ui"
 version = "0.0.0"
+dependencies = [
+ "tunedora-platform",
+]
 
 [[package]]
 name = "tunedora-vst3-host"

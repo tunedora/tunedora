@@ -2,6 +2,7 @@
 //!
 //! 화면을 만드는 쪽은 그릴 것을 [`Scene`]에 차례로 적기만 한다. 앞의 장면과 달라진 칸만 다시 그린다.
 
+mod clipboard;
 mod ime;
 mod paint;
 mod scene;

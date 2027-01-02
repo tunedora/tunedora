@@ -3,6 +3,7 @@
 //! 창 함수는 들어온 것을 줄에 세우기만 한다. 앱은 줄에서 하나씩 꺼내 받는다. Windows는 우리가 부른 함수
 //! 안에서 창 함수를 다시 부르는 일이 많아서, 그 자리에서 앱을 부르면 앱이 자기 안으로 다시 들어온다.
 
+use super::clipboard;
 use super::ime::{self, Composer};
 use super::paint::Canvas;
 use super::scene::{Color, Point, Rect, Scene};
@@ -264,6 +265,17 @@ impl Window {
             ime::finish(self.handle);
             // 입력기가 답하지 않아도 조합하던 글자는 지금 들어가야 한다
             self.end_composing();
+        }
+    }
+
+    pub fn copy(&self, text: &str) {
+        clipboard::write(self.handle, text);
+    }
+
+    /// 복사해 둔 글이 있으면 [`Event::Text`]로 온다
+    pub fn paste(&self) {
+        if let Some(text) = clipboard::read(self.handle).filter(|t| !t.is_empty()) {
+            self.push(Event::Text(text));
         }
     }
 

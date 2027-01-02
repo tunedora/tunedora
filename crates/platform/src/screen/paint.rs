@@ -3,7 +3,7 @@
 use super::scene::{Color, Point, Rect, Scene, Shape};
 use super::tiles::{Area, Tiles};
 use windows::Win32::Foundation::{
-    D2DERR_RECREATE_TARGET, HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0,
+    CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
@@ -453,6 +453,13 @@ impl Screen {
                 .Present1(1, DXGI_PRESENT(0), &raw const present)
                 .ok()
         }
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // SAFETY: 이 핸들의 주인은 우리다
+        let _ = unsafe { CloseHandle(self.ready) };
     }
 }
 
