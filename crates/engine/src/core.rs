@@ -91,6 +91,22 @@ pub struct BlockTime {
     pub heard: Option<Qpc>,
 }
 
+/// 블록 하나를 만든 기록. 왜 끊겼는지 나중에 따라가 본다
+#[derive(Copy, Clone, Debug)]
+pub struct BlockRecord {
+    /// 장치가 신호했어야 할 때
+    pub start: Qpc,
+    pub woke: Qpc,
+    /// 쓰기를 마친 때. 쓰지 않고 넘겼으면 없다
+    pub done: Option<Qpc>,
+    pub padding: u32,
+    /// 재생 위치를 물은 때와 그때까지 들린 샘플 수, 쓴 샘플 수
+    pub asked: Qpc,
+    pub played: f64,
+    pub written: u64,
+    pub gap: bool,
+}
+
 /// 오디오 스레드가 잰 것. 스레드가 끝난 뒤 메인이 읽는다
 #[derive(Default)]
 pub struct Stats {
@@ -108,6 +124,8 @@ pub struct Stats {
     pub late_blocks: u64,
     /// 루프가 끝날 때까지 건반에서 떼지 않은 노트 수
     pub held: usize,
+    /// 미리 잡아 둔 만큼만 적는다. 자리를 잡지 않았으면 적지 않는다
+    pub blocks: Vec<BlockRecord>,
 }
 
 #[derive(Copy, Clone)]
@@ -118,6 +136,15 @@ struct Event {
     live: bool,
     key: u8,
     gain: f32,
+}
+
+impl Stats {
+    /// 할당하지 않는다. 자리가 다 차면 더 적지 않는다
+    pub(crate) fn record(&mut self, block: BlockRecord) {
+        if self.blocks.len() < self.blocks.capacity() {
+            self.blocks.push(block);
+        }
+    }
 }
 
 /// 미디 입력 하나

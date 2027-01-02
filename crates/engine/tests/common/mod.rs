@@ -142,6 +142,9 @@ impl OutputPort for FakePort {
     fn period(&self) -> u32 {
         PERIOD
     }
+    fn spare(&self) -> u32 {
+        0
+    }
     fn now(&self) -> Qpc {
         Qpc(self.time)
     }
