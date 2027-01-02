@@ -14,6 +14,8 @@ pub trait OutputPort {
     fn channels(&self) -> usize;
     /// 한 번에 달라고 하는 샘플 수
     fn period(&self) -> u32;
+    /// 장치 버퍼의 길이
+    fn buffer(&self) -> u32;
     /// 늘 미리 넣어 둘 여분의 블록 수
     fn spare(&self) -> u32;
     fn now(&self) -> Qpc;
@@ -78,10 +80,9 @@ fn turn(port: &mut impl OutputPort, core: &mut EngineCore) -> Result<Exit, Lost>
         let asked = port.now();
         let clock = port.clock();
         core.stats.clock_call.add(port.now().since(asked));
-        let gap = clock.is_some_and(|c| gaps.gap(c, start));
-        if gap {
-            core.meters.underruns.fetch_add(1, Relaxed);
-        }
+        let gap = clock.map_or(Gap::default(), |c| gaps.look(c, start));
+        core.meters.underruns.fetch_add(gap.late, Relaxed);
+        core.meters.drops.fetch_add(gap.dropped, Relaxed);
         let mut record = BlockRecord {
             start,
             woke,
@@ -90,19 +91,19 @@ fn turn(port: &mut impl OutputPort, core: &mut EngineCore) -> Result<Exit, Lost>
             asked,
             played: clock.map_or(0.0, |c| c.played),
             written: clock.map_or(0, |c| c.written),
-            gap,
+            gap: gap.late + gap.dropped,
         };
         // 정해 둔 만큼만 채운다. 늦은 뒤에는 신호가 몰려 와서, 올 때마다 쓰면 계속 늦게 들린다
-        let room = (period * (1 + port.spare())).saturating_sub(padding) / period;
+        let free = port.buffer().saturating_sub(padding) / period;
+        let room = (1 + port.spare())
+            .saturating_sub(padding / period)
+            .min(free);
         if room == 0 {
             core.stats.record(record);
             continue;
         }
 
-        let heard = clock.map(|c| {
-            let waiting = c.written as f64 - c.played - gaps.overstated();
-            c.at.plus_frames(waiting.max(0.0) as i64, rate)
-        });
+        let heard = clock.map(|c| start.plus_frames(gaps.lead(c, start) as i64, rate));
         let began = port.now();
         if let Some(heard) = heard {
             core.stats.output.add(heard.since(began));
@@ -167,6 +168,15 @@ impl SignalClock {
     }
 }
 
+/// 소리가 끊긴 횟수
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gap {
+    /// 우리가 제때 쓰지 못했다
+    pub late: u32,
+    /// Windows의 소리 엔진이 블록을 버렸다. 우리가 막을 수 없다
+    pub dropped: u32,
+}
+
 /// 소리가 끊겼는지 본다. 장치가 알려 주는 재생 위치에서 두 가지를 따라간다.
 ///
 /// - **밀림:** 줄 것이 없으면 재생 위치는 멈추고 시간만 흐른다. 위치가 시간보다 뒤로 밀린 채로
@@ -184,7 +194,10 @@ pub struct GapWatch {
     usual: Option<Level>,
     /// 새로 자리를 잡으려는 값과 거기 머문 블록 수
     next: (Level, u32),
+    /// 자리 잡은 값을 벗어난 지 몇 블록째인가
+    away: u32,
     settle: u32,
+    /// 처음 자리를 잡은 뒤로 `ahead`가 바뀐 양. 실제 지연은 바뀌지 않았다
     overstated: f64,
 }
 
@@ -201,65 +214,88 @@ const GAP_SECONDS: f64 = 0.001;
 const SETTLE: u32 = 8;
 /// 이만큼 머물러야 자리를 잡은 것으로 본다
 const HOLD: u32 = 5;
+/// 이만큼 지나도 자리를 못 잡으면 거푸 끊기는 중이다
+const RESTLESS: u32 = 10;
 
 impl GapWatch {
     pub fn new(period: u32, rate: u32) -> Self {
         Self {
             rate,
-            period: f64::from(period),
+            period: f64::from(period.max(1)),
             usual: None,
             next: (Level::default(), 0),
+            away: 0,
             settle: SETTLE,
             overstated: 0.0,
         }
     }
 
-    /// 장치가 말하는 지연에서 빼야 할 샘플 수. 엔진이 블록을 버릴 때마다 늘어난다
-    pub fn overstated(&self) -> f64 {
-        self.overstated
+    /// 신호한 때부터 이번에 쓰는 첫 샘플이 들릴 때까지의 샘플 수.
+    ///
+    /// 장치가 말하는 값은 소리 엔진이 블록을 버릴 때마다 늘지만 소리는 그대로 나간다. 그래서 처음
+    /// 자리를 잡은 값을 쓴다.
+    pub fn lead(&self, c: StreamClock, start: Qpc) -> f64 {
+        match self.usual {
+            Some(usual) if self.settle == 0 => usual.ahead - self.overstated,
+            _ => self.level(c, start).ahead,
+        }
     }
 
-    /// `start`는 장치가 신호한 때다
-    pub fn gap(&mut self, c: StreamClock, start: Qpc) -> bool {
-        if c.played <= 0.0 {
-            return false;
-        }
+    fn level(&self, c: StreamClock, start: Qpc) -> Level {
         let since = |t: Qpc| c.at.frames_since(t, self.rate) as f64;
-        let now = Level {
+        Level {
             behind: since(Qpc(0)) - c.played,
             // 늦게 깨어난 만큼은 더 들렸다. 신호한 때의 값으로 본다
             ahead: c.written as f64 - c.played + since(start),
-        };
+        }
+    }
+
+    /// 블록마다 한 번 부른다. `start`는 장치가 신호한 때다
+    pub fn look(&mut self, c: StreamClock, start: Qpc) -> Gap {
+        if c.played <= 0.0 {
+            return Gap::default();
+        }
+        let now = self.level(c, start);
         let Some(usual) = self.usual.filter(|_| self.settle == 0) else {
             self.settle = self.settle.saturating_sub(1);
             self.usual = Some(now);
-            return false;
+            return Gap::default();
         };
         if self.same(now, usual) {
             // 두 시계가 조금씩 어긋나는 것은 천천히 따라간다
+            let drift = (now.ahead - usual.ahead) * 0.05;
             self.usual = Some(Level {
                 behind: usual.behind + (now.behind - usual.behind) * 0.05,
-                ahead: usual.ahead + (now.ahead - usual.ahead) * 0.05,
+                ahead: usual.ahead + drift,
             });
-            self.next.1 = 0;
-            return false;
+            self.overstated += drift;
+            (self.next.1, self.away) = (0, 0);
+            return Gap::default();
         }
-        let (next, blocks) = self.next;
-        if blocks == 0 || !self.same(now, next) {
-            self.next = (now, 1);
-            return false;
+        self.away += 1;
+        self.next = match self.next {
+            (next, blocks) if blocks > 0 && self.same(now, next) => (next, blocks + 1),
+            _ => (now, 1),
+        };
+        let settled = self.next.1 >= HOLD;
+        if !settled && self.away < RESTLESS {
+            return Gap::default();
         }
-        self.next.1 += 1;
-        if self.next.1 < HOLD {
-            return false;
+        (self.usual, self.next.1, self.away) = (Some(now), 0, 0);
+        let (lost, more) = (now.behind - usual.behind, now.ahead - usual.ahead);
+        self.overstated += more;
+        if lost > self.allowed() {
+            // 거푸 끊기면 하나하나 가를 수 없다. 빈 길이로 어림한다
+            let blocks = (lost / self.period).round().max(1.0) as u32;
+            return Gap {
+                late: if settled { 1 } else { blocks },
+                dropped: 0,
+            };
         }
-        (self.usual, self.next.1) = (Some(next), 0);
-        let late = next.behind - usual.behind > self.allowed();
-        let more = next.ahead - usual.ahead;
-        if !late {
-            self.overstated = (self.overstated + more).max(0.0);
+        Gap {
+            late: 0,
+            dropped: u32::from(settled && more > self.period / 2.0),
         }
-        late || more > self.period / 2.0
     }
 
     fn allowed(&self) -> f64 {
@@ -307,39 +343,57 @@ mod tests {
     }
 
     /// 시각은 ms, 나머지는 샘플. `late`는 신호한 뒤 깨어날 때까지
-    fn see(g: &mut GapWatch, signal: f64, late: f64, played: f64, written: f64) -> bool {
+    fn see(g: &mut GapWatch, signal: f64, late: f64, played: f64, written: f64) -> Gap {
         let qpc = |ms: f64| Qpc((ms * 1e6) as i64);
         let clock = StreamClock {
             played,
             at: qpc(signal + late),
             written: written as u64,
         };
-        g.gap(clock, qpc(signal))
+        g.look(clock, qpc(signal))
     }
 
-    /// 10ms마다 깨어나고 20ms 앞서 쓴 정상인 블록들. 위치는 `behind`ms만큼 밀리고 `ahead`ms 더 앞선다
-    fn steady(g: &mut GapWatch, blocks: std::ops::Range<i64>, behind: f64, ahead: f64) -> usize {
-        let one = |n: i64| {
-            let late = [0.1, 0.02, 5.3, 0.1, 0.9][n as usize % 5];
-            let played = (n as f64 * 10.0 + late - behind) * 48.0 + 480.0;
+    /// 10ms마다 깨어나고 20ms 앞서 쓴 블록들. 위치는 `behind`ms 밀리고 `ahead`ms 더 앞선다.
+    /// 끊긴 횟수(늦음, 버림)를 돌려준다
+    fn steady(
+        g: &mut GapWatch,
+        blocks: std::ops::Range<i64>,
+        behind: f64,
+        ahead: f64,
+    ) -> (u32, u32) {
+        let (mut late, mut dropped) = (0, 0);
+        for n in blocks {
+            let woke = [0.1, 0.02, 5.3, 0.1, 0.9][n as usize % 5];
+            let played = (n as f64 * 10.0 + woke - behind) * 48.0 + 480.0;
             let written = (n as f64 * 10.0 - behind + 20.0 + ahead) * 48.0 + 480.0;
-            see(g, n as f64 * 10.0, late, played, written)
+            let gap = see(g, n as f64 * 10.0, woke, played, written);
+            (late, dropped) = (late + gap.late, dropped + gap.dropped);
+        }
+        (late, dropped)
+    }
+
+    /// 지금 아는 지연(ms)
+    fn lead(g: &GapWatch) -> f64 {
+        let clock = StreamClock {
+            played: 0.0,
+            at: Qpc(0),
+            written: 0,
         };
-        blocks.map(one).filter(|gap| *gap).count()
+        g.lead(clock, Qpc(0)) / 48.0
     }
 
     /// 2027-01-02에 Realtek 장치에서 잰 것. 200번째 쓰기를 걸렀다
     #[test]
     fn a_skipped_write_is_one_gap() {
         let mut g = GapWatch::new(480, 48_000);
-        let mut count = steady(&mut g, 0..200, 0.0, 0.0);
+        let before = steady(&mut g, 0..200, 0.0, 0.0);
         // 위치가 잠깐 앞으로 튀었다가 멈춰 서고, 밀린 채로 다시 흐른다
-        for (ms, played) in [(2000.0, 97_440.0), (2010.0, 97_440.0), (2020.0, 97_447.0)] {
-            count += usize::from(see(&mut g, ms, 0.1, played, played + 480.0));
-        }
-        count += steady(&mut g, 203..400, 4.1, 0.0);
-        assert_eq!(count, 1);
-        assert_eq!(g.overstated(), 0.0);
+        let jump = [(2000.0, 97_440.0), (2010.0, 97_440.0), (2020.0, 97_447.0)]
+            .map(|(ms, played)| see(&mut g, ms, 0.1, played, played + 480.0));
+        let after = steady(&mut g, 203..400, 4.1, -5.9);
+        assert_eq!((before, jump, after), ((0, 0), [Gap::default(); 3], (1, 0)));
+        // 장치가 말하는 지연은 줄었지만 실제로는 그대로다
+        assert!((lead(&g) - 20.0).abs() < 0.3, "{}", lead(&g));
     }
 
     /// 2027-01-02에 잰 것. 소리 엔진이 늦은 뒤 블록 하나를 버렸다. 나가는 소리를 녹음하니 그
@@ -347,13 +401,27 @@ mod tests {
     #[test]
     fn a_block_the_engine_threw_away_is_one_gap() {
         let mut g = GapWatch::new(480, 48_000);
-        assert_eq!(steady(&mut g, 0..200, 0.0, 0.0), 0);
-        assert_eq!(steady(&mut g, 200..400, 0.0, 10.0), 1);
-        assert!((g.overstated() - 480.0).abs() < 1.0);
-        assert_eq!(steady(&mut g, 400..600, 0.0, 20.0), 1);
+        assert_eq!(steady(&mut g, 0..200, 0.0, 0.0), (0, 0));
+        for (n, ahead) in [(200, 10.0), (400, 20.0)] {
+            assert_eq!(steady(&mut g, n..n + 200, 0.0, ahead), (0, 1));
+            assert!((lead(&g) - 20.0).abs() < 0.3, "{}", lead(&g));
+        }
         // 도로 줄어드는 것은 끊긴 것이 아니다
-        assert_eq!(steady(&mut g, 600..800, 0.0, 0.0), 0);
-        assert!(g.overstated() < 1.0);
+        assert_eq!(steady(&mut g, 600..800, 0.0, 0.0), (0, 0));
+        assert!((lead(&g) - 20.0).abs() < 0.3, "{}", lead(&g));
+    }
+
+    /// 곡이 무거워 블록마다 12ms씩 걸리면 자리를 잡을 새 없이 계속 밀린다
+    #[test]
+    fn falling_behind_without_a_rest_is_counted() {
+        let mut g = GapWatch::new(480, 48_000);
+        assert_eq!(steady(&mut g, 0..200, 0.0, 0.0), (0, 0));
+        let mut late = 0;
+        for n in 200..400 {
+            late += steady(&mut g, n..n + 1, (n - 200) as f64 * 5.0, 0.0).0;
+        }
+        // 1초가 비었다
+        assert!((90..=110).contains(&late), "{late}");
     }
 
     /// 크게 멈췄던 장치는 위치를 블록 단위로만 알려 주기도 한다. 늦게 깨어날 때마다 세면 안 된다
@@ -363,10 +431,8 @@ mod tests {
         for n in 0..2000 {
             let late = if n % 17 == 0 { 4.0 } else { 0.1 };
             let played = f64::from(n) * 480.0 + 480.0;
-            assert!(
-                !see(&mut g, f64::from(n) * 10.0, late, played, played),
-                "{n}"
-            );
+            let gap = see(&mut g, f64::from(n) * 10.0, late, played, played);
+            assert_eq!(gap, Gap::default(), "{n}");
         }
     }
 
@@ -375,16 +441,17 @@ mod tests {
         let mut g = GapWatch::new(480, 48_000);
         for n in 0..360_000u32 {
             let (ms, played) = (10.0 * f64::from(n) * 1.000_05, 480.0 * f64::from(n));
-            assert!(!see(&mut g, ms, 0.0, played, played + 960.0), "{n}");
+            let gap = see(&mut g, ms, 0.0, played, played + 960.0);
+            assert_eq!(gap, Gap::default(), "{n}");
         }
     }
 
     #[test]
     fn a_position_that_jumped_ahead_for_good_becomes_normal() {
         let mut g = GapWatch::new(480, 48_000);
-        assert_eq!(steady(&mut g, 0..100, 0.0, 0.0), 0);
-        assert_eq!(steady(&mut g, 100..200, -20.0, 0.0), 0);
+        assert_eq!(steady(&mut g, 0..100, 0.0, 0.0), (0, 0));
+        assert_eq!(steady(&mut g, 100..200, -20.0, 0.0), (0, 0));
         // 거기서 다시 5ms 밀리면 끊긴 것이다
-        assert_eq!(steady(&mut g, 200..300, -15.0, 0.0), 1);
+        assert_eq!(steady(&mut g, 200..300, -15.0, 0.0), (1, 0));
     }
 }

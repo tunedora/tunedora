@@ -74,6 +74,9 @@ pub struct FakePort {
     pub skip: Vec<u64>,
     /// 이 번호의 쓰기를 이만큼(ms) 늦춘다
     pub late: Vec<(u64, i64)>,
+    /// 이 번호를 쓰고 나면 소리 엔진이 그것을 버리고 바로 하나를 더 달라고 한다
+    pub drop: Vec<u64>,
+    pub spare: u32,
     /// 이 번호에서 멈추라고 한다
     pub stop_at: u64,
     /// 이 번호부터 신호하지 않는다
@@ -102,6 +105,8 @@ impl FakePort {
             blocks: 0,
             skip: vec![],
             late: vec![],
+            drop: vec![],
+            spare: 0,
             stop_at,
             silent_from: u64::MAX,
             lost_at: u64::MAX,
@@ -142,8 +147,11 @@ impl OutputPort for FakePort {
     fn period(&self) -> u32 {
         PERIOD
     }
+    fn buffer(&self) -> u32 {
+        1056
+    }
     fn spare(&self) -> u32 {
-        0
+        self.spare
     }
     fn now(&self) -> Qpc {
         Qpc(self.time)
@@ -200,6 +208,10 @@ impl OutputPort for FakePort {
             self.heard.extend_from_slice(out);
             self.queued += frames;
             self.written += u64::from(frames);
+        }
+        if self.drop.contains(&n) {
+            self.queued -= PERIOD;
+            self.pending = true;
         }
         Ok(())
     }

@@ -9,6 +9,7 @@ pub struct MeterBoard {
     pub(crate) position: AtomicU64,
     pub(crate) blocks: AtomicU64,
     pub(crate) underruns: AtomicU32,
+    pub(crate) drops: AtomicU32,
     pub(crate) notes: AtomicU32,
     pub(crate) dropped: AtomicU32,
     no_priority: AtomicBool,
@@ -28,9 +29,14 @@ impl MeterBoard {
         self.blocks.load(Relaxed)
     }
 
-    /// 소리가 끊긴 횟수
+    /// 우리가 늦어서 소리가 끊긴 횟수
     pub fn underruns(&self) -> u32 {
         self.underruns.load(Relaxed)
+    }
+
+    /// Windows의 소리 엔진이 블록을 버려서 끊긴 횟수
+    pub fn drops(&self) -> u32 {
+        self.drops.load(Relaxed)
     }
 
     /// 지금 울리는 노트 수

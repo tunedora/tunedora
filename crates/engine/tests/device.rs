@@ -47,6 +47,24 @@ fn a_little_late_is_late_but_not_broken() {
 }
 
 #[test]
+fn a_block_thrown_away_by_windows_is_not_our_underrun() {
+    let mut port = FakePort::new(600);
+    port.drop = vec![200, 400];
+    let (_, r) = play(&mut port);
+    assert_eq!((r.meters.underruns(), r.meters.drops()), (0, 2));
+}
+
+#[test]
+fn a_spare_block_hides_a_late_one() {
+    let mut port = FakePort::new(600);
+    port.spare = 1;
+    port.late = vec![(200, 14), (400, 14)];
+    let (_, r) = play(&mut port);
+    assert_eq!(r.meters.underruns(), 0);
+    assert_eq!(port.padding().unwrap(), 960);
+}
+
+#[test]
 fn being_late_once_does_not_add_delay_for_good() {
     let waiting = |late: Vec<(u64, i64)>| {
         let mut port = FakePort::new(600);

@@ -104,7 +104,8 @@ pub struct BlockRecord {
     pub asked: Qpc,
     pub played: f64,
     pub written: u64,
-    pub gap: bool,
+    /// 여기서 알아챈 끊김
+    pub gap: u32,
 }
 
 /// 오디오 스레드가 잰 것. 스레드가 끝난 뒤 메인이 읽는다
