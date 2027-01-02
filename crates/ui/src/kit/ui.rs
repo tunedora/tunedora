@@ -52,6 +52,8 @@ pub(super) struct Hold {
     pub dragging: bool,
     /// 부품이 적어 두는 것. 노브면 처음 값이다
     pub note: f64,
+    /// 할 일을 마쳤다. 뗄 때까지 움직여도 아무 일도 없다
+    pub spent: bool,
 }
 
 /// 부품이 창에 바라는 것. 화면을 다 적은 뒤에 한꺼번에 부탁한다
@@ -63,6 +65,8 @@ pub struct Wishes {
     /// 글을 받고 있으면 커서가 있는 곳
     pub typing: Option<Rect>,
     pub copy: Option<String>,
+    /// 복사했으면 고른 것을 지우게 빈 [`Event::Text`]를 달라
+    pub cut: bool,
     /// 붙여 넣을 것을 [`Event::Text`]로 달라
     pub paste: bool,
 }
@@ -105,6 +109,16 @@ impl Kit {
             self.pass(fonts, scene, None, mods, &mut view);
             scene.clear();
         }
+        if let Some(Event::Press { .. }) = event {
+            let m = &mut self.memory;
+            m.before = m.pointer;
+            if m.edit.as_ref().is_some_and(|e| m.hot != Some(e.id)) {
+                // 고치던 글을 먼저 넣는다. 누른 것 때문에 글 칸이 바뀌거나 사라질 수 있다
+                m.focus = None;
+                self.pass(fonts, scene, None, mods, &mut view);
+                scene.clear();
+            }
+        }
         match event {
             Some(Event::Drag { dx, dy }) => self.drag(*dx, *dy),
             Some(Event::Move(at)) => {
@@ -114,10 +128,10 @@ impl Kit {
             Some(Event::Leave) if self.memory.hold.is_none() => self.memory.pointer = None,
             _ => {}
         }
-        let hot = self.memory.hot;
+        let before = (self.memory.hot, self.memory.edit.is_some());
         self.pass(fonts, scene, event, mods, &mut view);
-        if event.is_none() && self.memory.hot != hot {
-            // 놓은 뒤나 아래의 것이 사라진 뒤에는 마우스 아래에 있는 것이 달라진다
+        if event.is_none() && (self.memory.hot, self.memory.edit.is_some()) != before {
+            // 마우스 아래의 것이 바뀌었거나 고치던 글이 막 들어갔다. 바뀐 대로 다시 적는다
             scene.clear();
             self.pass(fonts, scene, None, mods, &mut view);
         }
@@ -150,15 +164,19 @@ impl Kit {
         let was = self.wishes.grab;
         self.run(fonts, scene, event, window.mods(), view);
         window.set_cursor(self.wishes.cursor);
-        if self.wishes.grab && !was {
-            window.grab();
+        if self.wishes.grab != was {
+            window.set_grab(self.wishes.grab);
         }
         window.set_typing(self.wishes.typing.is_some());
         if let Some(caret) = self.wishes.typing {
             window.set_caret(caret);
         }
-        if let Some(text) = &self.wishes.copy {
-            window.copy(text);
+        if let Some(text) = &self.wishes.copy
+            && window.copy(text)
+            && self.wishes.cut
+        {
+            // 고른 것 자리에 빈 글을 넣어 지운다. 복사하지 못했으면 지우지 않는다
+            window.type_in(String::new());
         }
         if self.wishes.paste {
             window.paste();
@@ -294,15 +312,18 @@ impl Ui<'_> {
                 moved: (0.0, 0.0),
                 dragging: false,
                 note: 0.0,
+                spent: false,
             });
         }
         if let Some(h) = self.memory.hold.as_ref().filter(|h| h.id == id) {
             t.held = true;
-            t.dragged = h.dragging.then_some(h.moved);
+            // 끄는 것은 왼쪽 단추만이다
+            let drags = h.dragging && !h.spent && h.button == Button::Left;
+            t.dragged = drags.then_some(h.moved);
             match self.event {
                 Some(Event::Release { button, .. }) if *button == h.button => {
                     t.clicked = inside && !h.dragging && *button == Button::Left;
-                    t.dropped = h.dragging;
+                    t.dropped = drags;
                 }
                 Some(Event::Cancel) => t.cancelled = true,
                 _ => {}
@@ -338,7 +359,8 @@ impl Ui<'_> {
         }
     }
 
-    pub(super) fn pointer(&self) -> Option<Point> {
+    /// 마우스가 창 안에 있으면 그 자리
+    pub fn pointer(&self) -> Option<Point> {
         self.memory.pointer
     }
 

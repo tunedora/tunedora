@@ -45,11 +45,10 @@ impl Ui<'_> {
         }
 
         let line = self.line(&edit.shown(), theme::BODY, None);
-        // 커서가 늘 보이게 민다
-        let caret = line.x_of(edit.shown_caret());
-        let slide = (caret - text.w).max(0.0);
-        let left = text.x - slide;
-        if let Some(at) = self.pointer().filter(|_| t.held && editing) {
+        let left = text.x - edit.slide;
+        // 조합 중에는 커서를 옮기지 않는다. 보이는 글의 자리가 진짜 글의 자리와 다르다
+        let free = t.held && editing && edit.composing().is_empty();
+        if let Some(at) = self.pointer().filter(|_| free) {
             let to = line.byte_at(at.x - left);
             match t.pressed {
                 Some((_, 2)) => edit.select_all(),
@@ -58,6 +57,10 @@ impl Ui<'_> {
                 None => {}
             }
         }
+        // 커서가 칸을 벗어날 때만 민다. 늘 맞추면 끌어서 고르는 동안 글이 달아난다
+        let caret = line.x_of(edit.shown_caret());
+        edit.slide = edit.slide.clamp((caret - text.w).max(0.0), caret);
+        let left = text.x - edit.slide;
         self.draw_edit(rect, inner, &edit, &line, left);
         self.memory.edit = Some(edit);
         None
@@ -99,9 +102,7 @@ impl Ui<'_> {
                 Ok(b'V') => self.wishes.paste = true,
                 Ok(c @ (b'C' | b'X')) if !picked.is_empty() => {
                     self.wishes.copy = Some(edit.text[picked].to_owned());
-                    if c == b'X' {
-                        edit.erase(edit.caret);
-                    }
+                    self.wishes.cut = c == b'X';
                 }
                 _ => {}
             },

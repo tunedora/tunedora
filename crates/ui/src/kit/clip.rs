@@ -141,26 +141,12 @@ impl Ui<'_> {
                     self.scene.fill(note, 0.0, ink);
                 }
             }
-            Inside::Wave(levels) => self.wave(levels, inner, ink),
+            Inside::Wave(levels) => self.scene.wave(inner, levels, ink),
         }
         self.scene.set_clip(before);
         if c.selected {
             self.scene.stroke(rect, 5.0, 1.5, theme::G9);
         }
-    }
-
-    /// 가운데 줄에서 위아래로 벌어진 모양
-    fn wave(&mut self, levels: &[f32], rect: Rect, color: Color) {
-        let last = levels.len().saturating_sub(1).max(1) as f32;
-        let middle = rect.center().y;
-        let at = |n: usize, side: f32| Point {
-            x: rect.x + rect.w * n as f32 / last,
-            // 무음도 선으로는 보인다
-            y: middle + side * (levels[n].clamp(0.0, 1.0) * rect.h / 2.0).max(0.5),
-        };
-        let top = (0..levels.len()).map(|n| at(n, -1.0));
-        let bottom = (0..levels.len()).rev().map(|n| at(n, 1.0));
-        self.scene.area(top.chain(bottom), color);
     }
 }
 

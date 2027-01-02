@@ -422,10 +422,141 @@ fn copying_and_pasting_are_asked_of_the_window() {
     d.pass(Some(&key(b'A')));
     d.pass(Some(&key(b'X')));
     assert_eq!(d.kit.wishes().copy.as_deref(), Some("Kick"));
+    assert!(d.kit.wishes().cut);
+    d.type_in(""); // 창이 복사를 마쳤다
     d.pass(Some(&key(b'V')));
     assert!(d.kit.wishes().paste);
     d.mods.ctrl = false;
     d.type_in("Kick 2");
     d.key(Key::ENTER);
     assert_eq!(d.state.0, "Kick 2");
+}
+
+/// 왼쪽이 아닌 단추로는 돌리거나 옮기지 않는다
+#[test]
+fn only_the_left_button_drags() {
+    for button in [Button::Right, Button::Middle] {
+        let value = 40.0;
+        let mut d = Desk::new(
+            Dial {
+                value,
+                heard: vec![],
+            },
+            dial,
+        );
+        let at = d.middle("Cutoff");
+        d.send(Event::Press {
+            button,
+            at,
+            clicks: 1,
+        });
+        d.send(Event::Move(Point {
+            y: at.y + 60.0,
+            ..at
+        }));
+        d.send(Event::Release { button, at });
+        assert!(d.state.heard.is_empty(), "{:?}", d.state.heard);
+
+        let rect = Rect::new(100.0, 10.0, 80.0, 50.0);
+        let mut d = Desk::new((rect, vec![]), one_clip);
+        let at = d.middle("Verse");
+        d.send(Event::Press {
+            button,
+            at,
+            clicks: 1,
+        });
+        d.send(Event::Move(Point {
+            x: at.x + 60.0,
+            ..at
+        }));
+        d.send(Event::Release { button, at });
+        assert!(d.state.1.is_empty(), "{:?}", d.state.1);
+    }
+}
+
+/// 클립 둘과, 고른 클립의 이름을 고치는 칸
+fn two_names((names, picked): &mut ([String; 2], usize), ui: &mut Ui) {
+    let rect = Rect::new(10.0, 10.0, 160.0, 28.0);
+    let id = Id::new(("name", *picked));
+    if let Some(new) = ui.text_box(id, rect, "Name", &names[*picked]) {
+        names[*picked] = new;
+    }
+    for (n, name) in ["A", "B"].into_iter().enumerate() {
+        let clip = Clip {
+            name,
+            color: theme::PLAY,
+            inside: Inside::Empty,
+            selected: false,
+            muted: false,
+        };
+        let rect = Rect::new(10.0 + 100.0 * n as f32, 60.0, 90.0, 40.0);
+        if let ClipAct::Pick(_) = ui.clip(Id::new(n), rect, &clip) {
+            *picked = n;
+        }
+    }
+}
+
+/// 이름을 고치다가 다른 클립을 눌러도 고친 글은 고치던 클립에 남는다
+#[test]
+fn picking_another_clip_keeps_the_name_being_typed() {
+    let names = [String::from("one"), String::from("two")];
+    let mut d = Desk::new((names, 0), two_names);
+    d.click("Name");
+    d.type_in("새 이름");
+    d.click("B");
+    assert_eq!(d.state.0, ["새 이름", "two"]);
+    assert_eq!(d.state.1, 1);
+    // 막 그린 화면에도 글 칸이 바뀐 이름으로 있다
+    assert_eq!(d.node("Name").value, "two");
+}
+
+/// 글을 끌어 고르는 도중에 한글을 조합해도 죽지 않는다
+#[test]
+fn composing_while_dragging_is_harmless() {
+    let mut d = Desk::new((String::from("ab한"), 0), named);
+    d.click("Name");
+    let left = Point { x: 12.0, y: 24.0 };
+    d.press(left, 1);
+    for text in ["ㅎ", "하", "한"] {
+        d.compose(text);
+        d.send(Event::Move(Point { x: 90.0, y: 24.0 }));
+        d.send(Event::Move(left));
+    }
+    d.type_in("한");
+    d.compose("");
+    d.release(left);
+    d.key(Key::ENTER);
+    assert!(d.state.0.contains('한'));
+}
+
+/// 칸보다 긴 이름을 끌어 고를 때, 조금 끌면 조금만 골라진다
+#[test]
+fn selecting_in_a_long_name_does_not_run_away() {
+    let long = "x".repeat(200);
+    let mut d = Desk::new((long.clone(), 0), named);
+    d.click("Name");
+    d.key(Key::END);
+    let at = d.middle("Name");
+    d.press(at, 1);
+    d.send(Event::Move(Point {
+        x: at.x + 10.0,
+        ..at
+    }));
+    d.release(Point {
+        x: at.x + 10.0,
+        ..at
+    });
+    d.key(Key::DELETE);
+    d.key(Key::ENTER);
+    let gone = long.len() - d.state.0.len();
+    assert!((1..=3).contains(&gone), "{gone}");
+}
+
+/// 마우스가 먼 데 있다가 바로 누른 것이면 사이의 칸을 칠하지 않는다
+#[test]
+fn a_tap_from_afar_paints_one_step() {
+    let mut d = Desk::new([None; 8], row);
+    d.send(Event::Move(d.middle("8")));
+    d.click("1");
+    assert_eq!(d.state.iter().flatten().count(), 1);
 }

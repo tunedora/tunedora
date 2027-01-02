@@ -54,7 +54,9 @@ impl Ui<'_> {
                 h.note = start;
             }
             if clicks == 2 {
-                self.memory.hold = None;
+                if let Some(h) = self.hold(id) {
+                    h.spent = true;
+                }
                 turn = Turn::Done(k.default);
             }
         } else if t.cancelled {

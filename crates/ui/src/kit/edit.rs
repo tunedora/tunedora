@@ -11,6 +11,8 @@ pub(super) struct Edit {
     anchor: usize,
     /// 조합 중인 글자와 그 안의 커서. 아직 `text`에 넣지 않았다
     compose: (String, usize),
+    /// 칸보다 긴 글을 왼쪽으로 민 거리
+    pub slide: f32,
 }
 
 impl Edit {
@@ -22,6 +24,7 @@ impl Edit {
             caret: text.len(),
             anchor: 0,
             compose: (String::new(), 0),
+            slide: 0.0,
         }
     }
 
