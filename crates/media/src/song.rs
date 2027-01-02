@@ -7,8 +7,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// 곡의 구조가 든 항목
 const PROJECT: &str = "project.json";
-/// 풀었을 때 이보다 크면 열지 않는다. 노트 10만 개인 곡이 5MB다
-const MAX_PROJECT: u64 = 256 << 20;
+/// 풀었을 때 이보다 크면 열지 않는다. 노트 10만 개인 곡이 5MB다. 읽는 동안 이것의 몇 배에서 백 배가 넘는
+/// 메모리를 쓸 수 있어서 넉넉히 두지 않는다
+const MAX_PROJECT: u64 = 64 << 20;
 const MAX_ENTRIES: usize = 20_000;
 
 /// 곡 파일 하나에 든 것. 파일은 zip이다.
