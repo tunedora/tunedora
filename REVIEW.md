@@ -23,6 +23,7 @@
 
 - `unsafe` 블록마다 왜 안전한지 주석이 있는가
 - 새 외부 크레이트를 들였다면 라이선스가 MIT, Apache-2.0, BSD 계열인가. GPL은 GPLv3와 합칠 수 있는 것만, 본체에만 들이고 `docs/decisions.md`에 이유가 있어야 한다. MPL-2.0은 `media`에만 허용한다. `dsp`, `plugin/abi`, `plugin/sdk`, `plugins/*`에는 들이지 않는다
+- `plugin/abi`는 MIT다. GPL인 다른 크레이트의 코드를 옮겨 오지 않았는가. 타입과 상수만 있고 실행 코드가 없는가
 - VST2 관련 코드나 헤더가 들어오지 않았는가
 - 설계 결정을 바꿨으면 `docs/architecture.md`를 고치고 `docs/decisions.md`에 이유를 남겼는가
 

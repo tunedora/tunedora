@@ -3,7 +3,8 @@ name = "tunedora-abi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# 규격만 MIT다. 소스가 닫힌 플러그인도 지원할 수 있어야 한다 (docs/decisions.md)
+license = "MIT"
 publish.workspace = true
 
 [lints]
