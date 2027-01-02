@@ -8,6 +8,7 @@ pub mod file;
 pub mod library;
 pub mod midi;
 pub mod recovery;
+pub mod screen;
 pub mod thread;
 mod time;
 

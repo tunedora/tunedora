@@ -539,6 +539,7 @@ dependencies = [
  "tunedora-base",
  "windows",
  "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]
