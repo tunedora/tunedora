@@ -33,10 +33,11 @@ pub fn device(o: &Opened) -> String {
 pub fn status(m: &MeterBoard, tempo: Tempo) -> String {
     let state = if m.playing() { "Play" } else { "Stop" };
     format!(
-        "{state}  {} BPM  Notes {}  Underruns {}",
+        "{state}  {} BPM  Notes {}  Underruns {}  System drops {}",
         tempo.bpm(),
         m.notes(),
-        m.underruns()
+        m.underruns(),
+        m.drops()
     )
 }
 
@@ -59,6 +60,7 @@ pub fn print(core: &EngineCore, m: &MeterBoard, settled: Option<u32>, midi_lost:
         format!("  (first 10 s: {early}, after: {rest})")
     });
     println!("{:<18}{:>10}{after}", "Underruns", m.underruns());
+    println!("{:<18}{:>10}", "System drops", m.drops());
     println!("{:<18}{:>10}", "Late blocks", s.late_blocks);
     println!("{:<18}{:>10}", "Notes left", s.held);
     println!("{:<18}{:>10}", "Notes dropped", m.dropped() + midi_lost);
@@ -86,7 +88,7 @@ pub fn write_log(path: &Path, blocks: &[BlockRecord]) -> io::Result<()> {
             ms(b.asked),
             b.played,
             b.written,
-            u8::from(b.gap)
+            b.gap
         )?;
     }
     f.flush()

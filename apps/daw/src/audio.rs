@@ -151,6 +151,10 @@ impl OutputPort for Port {
         self.output.period
     }
 
+    fn buffer(&self) -> u32 {
+        self.output.buffer
+    }
+
     fn spare(&self) -> u32 {
         self.spare
     }

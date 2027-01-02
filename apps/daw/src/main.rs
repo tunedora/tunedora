@@ -59,6 +59,13 @@ fn main() -> ExitCode {
             return fail(2, &text::fill(text::BAD_FILE, &words));
         }
     };
+    // 쓸 수 없는 자리면 다 재기 전에 안다
+    if let Some(path) = &args.log
+        && let Err(e) = std::fs::File::create(path)
+    {
+        let words = [("path", &**path), ("reason", &*e.to_string())];
+        return fail(2, &text::fill(text::BAD_LOG, &words));
+    }
     let console = Console::open();
     if console.is_none() && args.seconds.is_none() {
         return fail(2, text::NO_CONSOLE);
@@ -354,7 +361,10 @@ impl<'a> App<'a> {
         }
         let Some(input) = &self.midi else { return };
         // 뽑혀도 드라이버는 알려 주지 않아서 이름이 남아 있는지 본다
-        if count(&midi::names(), &input.name) < self.midi_twins {
+        let twins = count(&midi::names(), &input.name);
+        let gone = twins < self.midi_twins;
+        self.midi_twins = twins;
+        if gone {
             say(&text::fill(text::MIDI_GONE, &[("name", &input.name)]));
             self.midi = None;
             self.send(ControlMsg::InputGone(MIDI_INPUT));

@@ -112,6 +112,14 @@ impl Output {
     /// `raw`면 Windows와 드라이버가 거는 음향 효과를 거치지 않게 해 달라고 한다.
     /// 장치가 받아 주지 않으면 그냥 연다.
     pub fn open(want: Period, raw: bool) -> Result<Self> {
+        // 거절하는 때가 장치마다 다를 수 있다. 어디서 실패했든 한 번은 그냥 열어 본다
+        match Self::open_with(want, raw) {
+            Err(_) if raw => Self::open_with(want, false),
+            result => result,
+        }
+    }
+
+    fn open_with(want: Period, raw: bool) -> Result<Self> {
         let device = default_device()?;
         // SAFETY: 아래의 COM 호출은 모두 이 스레드에서 방금 얻은 객체와 살아 있는 지역 변수로 한다.
         // `GetMixFormat`이 준 메모리는 `MixFormat`이 들고 있다가 놓는다.
