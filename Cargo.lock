@@ -302,6 +302,11 @@ name = "tunedora"
 version = "0.0.0"
 dependencies = [
  "tunedora-ai",
+ "tunedora-base",
+ "tunedora-engine",
+ "tunedora-media",
+ "tunedora-platform",
+ "windows-core",
 ]
 
 [[package]]

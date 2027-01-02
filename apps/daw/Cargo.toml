@@ -10,8 +10,15 @@ publish.workspace = true
 default = ["ai"]
 # 꺼도 나머지 기능이 모두 되어야 한다
 ai = ["dep:tunedora-ai"]
+# 오디오 스레드에서 할당한 횟수를 센다. 조금 느려진다
+rt-check = []
 
 [dependencies]
+tunedora-base.workspace = true
+tunedora-engine.workspace = true
+tunedora-media.workspace = true
+tunedora-platform.workspace = true
+windows-core = "0.101"
 tunedora-ai = { workspace = true, optional = true }
 
 [lints]
