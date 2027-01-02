@@ -7,5 +7,9 @@ rust-version.workspace = true
 license = "MIT"
 publish.workspace = true
 
+[dependencies]
+# CLAP의 C 정의를 옮겨 둔 것. MIT 또는 Apache-2.0이고 딸린 것이 없다
+clap-sys = "0.6"
+
 [lints]
 workspace = true

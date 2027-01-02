@@ -1,8 +1,8 @@
 //! 줄에 바로 놓은 소리를 튼다.
 
-use crate::ramp::{Ramp, fade_frames};
 use std::sync::Arc;
 use tunedora_base::Sample;
+use tunedora_dsp::{Ramp, fade_frames};
 use tunedora_model::ClipId;
 
 const VOICES: usize = 256;

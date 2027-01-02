@@ -1,5 +1,5 @@
 use crate::notes::ActiveNotes;
-use crate::ramp::Ramp;
+use tunedora_dsp::Ramp;
 
 /// 소리를 만들거나 바꾸는 것 하나. 내장 플러그인도 밖의 플러그인도 이 모양으로 꽂는다
 pub trait RtProcessor: Send {
@@ -40,6 +40,9 @@ pub(crate) struct Handle {
 
 /// 엔진이 한 번에 만드는 가장 긴 블록. 장치가 더 달라고 하면 나눠서 만든다
 pub const MAX_BLOCK: usize = 1024;
+
+/// 노드 하나가 한 블록에 받는 가장 많은 사건
+pub const MAX_EVENTS: usize = 4096;
 
 /// 칸의 수. 노드, 스트립, 연결마다 이만큼이다
 pub(crate) const SLOTS: usize = 4096;

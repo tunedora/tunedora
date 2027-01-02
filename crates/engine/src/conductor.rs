@@ -9,7 +9,7 @@ use crate::core::{ControlMsg, DragLevels, EngineCore, TransportCmd, Wires};
 use crate::edge::DelayLine;
 use crate::meter::MeterBoard;
 use crate::node::{Handle, MAX_BLOCK, NodeRuntime, RtProcessor, SLOTS};
-use crate::ramp::fade_frames;
+use tunedora_dsp::fade_frames;
 use crate::snapshot::{
     ChannelPlan, EdgePlan, InsertPlan, PartPlan, PatternClipPlan, PatternPlan, Snapshot,
     SoundClipPlan, Span, line_up,

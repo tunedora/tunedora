@@ -44,6 +44,16 @@ impl Ramp {
         self.left
     }
 
+    /// 지금의 값. 움직이지 않는다
+    pub fn value(&self) -> f32 {
+        self.now
+    }
+
+    /// 가고 있는 곳
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
     /// 다 갔으면 그 값
     pub fn settled(&self) -> Option<f32> {
         (self.left == 0).then_some(self.now)

@@ -5,7 +5,6 @@ use crate::edge::{Edge, Work};
 use crate::meter::MeterBoard;
 use crate::node::{Handle, MAX_BLOCK, NodeRuntime, NoteEvent, NoteKind, SLOTS};
 use crate::notes::{self, Note, Origin};
-use crate::ramp::{Ramp, fade_frames};
 use crate::snapshot::{EdgePlan, PlayMode, Snapshot, Start, overlapping};
 use crate::voice::ClipVoices;
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use tunedora_base::hist::Histogram;
 use tunedora_base::midi::{MidiEvent, MidiMsg};
 use tunedora_base::ring::{Consumer, Producer};
 use tunedora_base::{Qpc, Ticks};
+use tunedora_dsp::{Ramp, fade_frames};
 use tunedora_model::ChannelId;
 
 /// 한 블록에 시작할 수 있는 노트의 수. 곡 전체다

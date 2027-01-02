@@ -4,7 +4,7 @@
 //! 옛 길과 새 길이 도착하는 곳에서 저절로 맞물린다. 나오는 쪽의 음량은 늦추는 양을 바꿀 때만 쓴다.
 
 use crate::node::MAX_BLOCK;
-use crate::ramp::Ramp;
+use tunedora_dsp::Ramp;
 
 /// 지난 소리를 담아 두는 고리
 pub(crate) struct DelayLine {

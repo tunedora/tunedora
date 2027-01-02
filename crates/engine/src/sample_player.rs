@@ -1,7 +1,7 @@
 use crate::node::{NoteEvent, NoteKind, RtProcessor};
-use crate::ramp::{Ramp, fade_frames};
 use std::sync::Arc;
 use tunedora_base::Sample;
+use tunedora_dsp::{Ramp, fade_frames};
 
 const VOICES: usize = 64;
 

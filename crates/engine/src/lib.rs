@@ -9,7 +9,6 @@ mod edge;
 mod meter;
 mod node;
 mod notes;
-mod ramp;
 mod render;
 mod sample_player;
 mod snapshot;
