@@ -1,2 +1,4 @@
 # 어느 PC에서 받아도 LF로 둔다
 * text=auto eol=lf
+*.otf binary
+*.wav binary
