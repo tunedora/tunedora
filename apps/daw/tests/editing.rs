@@ -335,9 +335,10 @@ fn nothing_sticks_clicks_or_allocates_while_everything_changes() {
         let mut out = vec![0.0; [480, 64, 200, 1024][seed as usize % 4] * 2];
         // 앞 블록의 끝 두 샘플을 이어 붙여 본다
         let mut sides = [vec![0.0f32; 2], vec![0.0f32; 2]];
+        let mut paused = false;
         for step in 0..600 {
             if d.roll(3) == 0 {
-                match d.roll(12) {
+                match d.roll(13) {
                     0 | 1 => drop(s.executor.undo(&user)),
                     2 => drop(s.executor.redo(&user)),
                     3 => s
@@ -358,6 +359,11 @@ fn nothing_sticks_clicks_or_allocates_while_everything_changes() {
                         s.conductor.transport(TransportCmd::Mode(mode));
                     }
                     6 if d.roll(4) == 0 => s.conductor.send(ControlMsg::Panic),
+                    7 => {
+                        paused = !paused;
+                        let (on, off) = (TransportCmd::Play, TransportCmd::Pause);
+                        s.conductor.transport(if paused { off } else { on });
+                    }
                     _ => {
                         let commands = any_edit(&mut d, s.executor.project());
                         let label = "edit".into();

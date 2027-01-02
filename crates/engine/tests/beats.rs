@@ -179,7 +179,7 @@ fn seeking_and_looping_land_on_the_sample() {
     r.transport(TransportCmd::Seek(Ticks(BEAT / 2)));
     r.transport(TransportCmd::Play);
     assert_eq!(hits(r.run(48_000, 480)), [12_000, 36_000]);
-    // 멈추면 시작한 자리로 돌아간다
+    // 멈추면 마지막으로 옮겨 간 자리로 돌아간다
     r.transport(TransportCmd::Stop);
     r.run(480, 480);
     assert!(!r.meters.playing());
@@ -188,4 +188,36 @@ fn seeking_and_looping_land_on_the_sample() {
     r.transport(TransportCmd::Loop(Some((Ticks(BEAT / 2), Ticks::beats(2)))));
     r.transport(TransportCmd::Play);
     assert_eq!(hits(r.run(3 * 36_000, 700)), [12_000, 48_000, 84_000]);
+}
+
+/// 일시정지는 그 자리에 남아 이어서 튼다. 친 노트를 또 치지도, 남은 노트를 빠뜨리지도 않는다
+#[test]
+fn pausing_goes_on_from_the_same_sample() {
+    let project = four_on_the_floor(120.0);
+    let mut r = Rig::new(&project, 48_000, samplers());
+    r = r.with_sound(5, &click(48_000)).ready();
+    let hits = |out: Vec<f32>| out.iter().filter(|s| **s == 1.0).count();
+    r.transport(TransportCmd::Seek(Ticks::beats(1)));
+    r.transport(TransportCmd::Play);
+    // 둘째 박의 바로 앞에서 멈춘다
+    assert_eq!(hits(r.run(24_000, 480)), 1);
+    r.transport(TransportCmd::Pause);
+    assert_eq!(hits(r.run(4_800, 480)), 0);
+    assert!(!r.meters.playing());
+    assert_eq!(r.meters.position(), Ticks::beats(2));
+    r.transport(TransportCmd::Play);
+    assert_eq!(hits(r.run(480, 480)), 1);
+    // 친 바로 뒤에 멈췄다 틀어도 다시 치지 않는다
+    r.transport(TransportCmd::Pause);
+    r.run(480, 480);
+    r.transport(TransportCmd::Play);
+    assert_eq!(hits(r.run(24_000 - 960, 480)), 0);
+    assert_eq!(hits(r.run(480, 480)), 0);
+    assert_eq!(hits(r.run(480, 480)), 1);
+    // 정지는 일시정지한 자리가 아니라 마지막으로 옮겨 간 자리로 간다
+    r.transport(TransportCmd::Pause);
+    r.transport(TransportCmd::Play);
+    r.transport(TransportCmd::Stop);
+    r.run(480, 480);
+    assert_eq!(r.meters.position(), Ticks::beats(1));
 }
