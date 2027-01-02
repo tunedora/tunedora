@@ -24,6 +24,7 @@ members = [
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.97"
+license = "GPL-3.0-or-later"
 publish = false
 
 # 어느 크레이트가 무엇을 써도 되는지는 docs/architecture.md의 의존 규칙을 따른다.
