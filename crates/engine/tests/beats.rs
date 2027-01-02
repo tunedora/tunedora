@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{BEAT, Log, PATTERN, Played, Rig, click, four_on_the_floor, samplers, song};
-use tunedora_base::{Tempo, Ticks};
+use common::{BEAT, Log, PATTERN, Played, Rig, asset, click, four_on_the_floor, samplers, song};
+use tunedora_base::{Sample, Tempo, Ticks};
 use tunedora_engine::TransportCmd;
 use tunedora_engine::beat::{BeatClock, Swing};
 use tunedora_model::{ClipSource, Project};
@@ -179,7 +179,7 @@ fn seeking_and_looping_land_on_the_sample() {
     r.transport(TransportCmd::Seek(Ticks(BEAT / 2)));
     r.transport(TransportCmd::Play);
     assert_eq!(hits(r.run(48_000, 480)), [12_000, 36_000]);
-    // 멈추면 시작한 자리로 돌아간다
+    // 멈추면 마지막으로 옮겨 간 자리로 돌아간다
     r.transport(TransportCmd::Stop);
     r.run(480, 480);
     assert!(!r.meters.playing());
@@ -188,4 +188,100 @@ fn seeking_and_looping_land_on_the_sample() {
     r.transport(TransportCmd::Loop(Some((Ticks(BEAT / 2), Ticks::beats(2)))));
     r.transport(TransportCmd::Play);
     assert_eq!(hits(r.run(3 * 36_000, 700)), [12_000, 48_000, 84_000]);
+}
+
+/// 일시정지는 그 자리에 남아 이어서 튼다. 친 노트를 또 치지도, 남은 노트를 빠뜨리지도 않는다
+#[test]
+fn pausing_goes_on_from_the_same_sample() {
+    let project = four_on_the_floor(120.0);
+    let mut r = Rig::new(&project, 48_000, samplers());
+    r = r.with_sound(5, &click(48_000)).ready();
+    let hits = |out: Vec<f32>| out.iter().filter(|s| **s == 1.0).count();
+    r.transport(TransportCmd::Seek(Ticks::beats(1)));
+    r.transport(TransportCmd::Play);
+    // 둘째 박의 바로 앞에서 멈춘다
+    assert_eq!(hits(r.run(24_000, 480)), 1);
+    r.transport(TransportCmd::Pause);
+    assert_eq!(hits(r.run(4_800, 480)), 0);
+    assert!(!r.meters.playing());
+    assert_eq!(r.meters.position(), Ticks::beats(2));
+    r.transport(TransportCmd::Play);
+    assert_eq!(hits(r.run(480, 480)), 1);
+    // 친 바로 뒤에 멈췄다 틀어도 다시 치지 않는다
+    r.transport(TransportCmd::Pause);
+    r.run(480, 480);
+    r.transport(TransportCmd::Play);
+    assert_eq!(hits(r.run(24_000 - 960, 480)), 0);
+    assert_eq!(hits(r.run(480, 480)), 0);
+    assert_eq!(hits(r.run(480, 480)), 1);
+    // 정지는 일시정지한 자리가 아니라 마지막으로 옮겨 간 자리로 간다
+    r.transport(TransportCmd::Pause);
+    r.transport(TransportCmd::Play);
+    r.transport(TransportCmd::Stop);
+    r.run(480, 480);
+    assert_eq!(r.meters.position(), Ticks::beats(1));
+}
+
+/// 긴 노트 가운데에서 일시정지하면 그 자리에서 끄고, 이어 틀어도 다시 켜지 않는다
+#[test]
+fn pausing_ends_the_note_that_is_sounding() {
+    let notes = format!(
+        r#"[{{"id":1,"at":0,"len":{},"key":60,"vel":1.0}},
+        {{"id":2,"at":{},"len":1000,"key":62,"vel":1.0}}]"#,
+        BEAT * 3,
+        BEAT * 3
+    );
+    let rest = format!(
+        r#","channels":[{{"id":10,"name":"c","out":1,"source":{{"kind":"sample","asset":5}}}}],
+        "assets":[{}],"patterns":[{{"id":20,"name":"p","len":{},"parts":[{{"id":10,"notes":{notes}}}]}}]"#,
+        asset(5),
+        BEAT * 4
+    );
+    let log = Log::default();
+    let mut r = Rig::new(&song(120.0, "", &rest), 48_000, log.instruments()).ready();
+    let before = log.now();
+    r.transport(TransportCmd::Mode(PATTERN));
+    r.transport(TransportCmd::Play);
+    r.run(24_000, 480);
+    r.transport(TransportCmd::Pause);
+    r.run(9_600, 480);
+    assert_eq!(log.played(before), [(0, Some(24_000), 60)]);
+    r.transport(TransportCmd::Play);
+    r.run(48_480, 480);
+    // 멈춘 9,600샘플만큼만 늦다
+    let played = log.played(before);
+    assert_eq!(
+        played.iter().map(|p| (p.0, p.2)).collect::<Vec<_>>(),
+        [(0, 60), (81_600, 62)]
+    );
+}
+
+/// 줄에 바로 놓은 소리는 멈춘 샘플에서 이어진다
+#[test]
+fn pausing_goes_on_in_the_middle_of_a_sound() {
+    let rest = format!(
+        r#","assets":[{}],
+        "channels":[{{"id":10,"name":"c","out":1,"source":{{"kind":"sample","asset":5}}}}],
+        "lanes":[{{"id":30,"name":"l"}}],
+        "clips":[{{"id":40,"lane":30,"at":0,"source":{{"kind":"audio","channel":10,"from":0}}}}]"#,
+        asset(5)
+    );
+    // 값이 곧 자리다
+    let frames = (0..96_000).map(|n| [n as f32 / 96_000.0; 2]).collect();
+    let sound = Sample {
+        rate: 48_000,
+        frames,
+    };
+    let mut r = Rig::new(&song(120.0, "", &rest), 48_000, samplers());
+    r = r.with_sound(5, &sound).ready();
+    r.transport(TransportCmd::Play);
+    r.run(24_000, 480);
+    r.transport(TransportCmd::Pause);
+    assert!(r.run(4_800, 480)[480..].iter().all(|s| *s == 0.0));
+    r.transport(TransportCmd::Play);
+    let out = r.run(4_800, 480);
+    for n in [480, 1_000, 4_799] {
+        let want = (24_000 + n) as f32 / 96_000.0;
+        assert!((out[n] - want).abs() < 1e-4, "{n}: {} {want}", out[n]);
+    }
 }

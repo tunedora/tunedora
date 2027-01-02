@@ -59,9 +59,11 @@ pub(crate) enum Dragged {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TransportCmd {
     Play,
-    /// 멈추고 틀기 시작한 자리로 돌아간다. 누르고 있는 건반과, 끝까지 트는 소리와 울림은 둔다.
+    /// 멈추고 마지막으로 `Seek`한 자리로 돌아간다. 누르고 있는 건반과, 끝까지 트는 소리와 울림은 둔다.
     /// 이미 멈춰 있으면 울리는 것을 모두 끈다
     Stop,
+    /// 지금 자리에 멈춘다. 다시 틀면 여기서 잇고, `Stop`이 돌아갈 자리는 그대로다
+    Pause,
     Seek(Ticks),
     /// 이 구간을 되풀이한다
     Loop(Option<(Ticks, Ticks)>),
@@ -166,6 +168,8 @@ struct Strip {
 #[derive(Default)]
 struct Transport {
     playing: bool,
+    /// 일시정지했다. 이때의 정지는 멈춘 채 다시 누른 것이 아니다
+    paused: bool,
     mode: PlayMode,
     /// 멈추면 돌아올 자리
     cue: Ticks,
@@ -271,6 +275,7 @@ impl EngineCore {
         let tick = old.snapshot.clock.first_tick(t.position).max(t.played);
         self.transport = Transport {
             playing: t.playing,
+            paused: t.paused,
             mode: t.mode,
             cue: t.cue,
             position: self.snapshot.clock.sample_at(tick),
@@ -364,18 +369,23 @@ impl EngineCore {
 
     fn read_control(&mut self) {
         // 자리를 먼저 정하고 나중에 끊는다. 한 블록에 여러 번 뛰어도 끊는 것은 한 번이면 된다
-        let (mut jumped, mut panic) = (false, false);
+        let (mut jumped, mut paused, mut panic) = (false, false, false);
         for msg in self.control.drain() {
             let t = &mut self.transport;
             let clock = self.snapshot.clock;
             match msg {
-                ControlMsg::Transport(TransportCmd::Play) => t.playing = true,
+                ControlMsg::Transport(TransportCmd::Play) => (t.playing, t.paused) = (true, false),
                 ControlMsg::Transport(TransportCmd::Stop) => {
                     // 멈춘 채 다시 누르면 남아 울리던 것도 그친다
-                    panic |= !t.playing;
-                    t.playing = false;
+                    panic |= !t.playing && !t.paused;
+                    (t.playing, t.paused) = (false, false);
                     t.position = clock.sample_at(t.cue.0);
                     jumped = true;
+                }
+                ControlMsg::Transport(TransportCmd::Pause) => {
+                    paused |= t.playing;
+                    t.paused |= t.playing;
+                    t.playing = false;
                 }
                 ControlMsg::Transport(TransportCmd::Seek(to)) => {
                     t.cue = to;
@@ -419,6 +429,8 @@ impl EngineCore {
         }
         if jumped {
             self.transport.played = 0;
+        }
+        if jumped || paused {
             self.cut(0);
         }
         if panic {
