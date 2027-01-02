@@ -1,5 +1,6 @@
 //! 곡을 바꾸는 길. `command`만 쓴다. 다른 곳에서 쓰면 `xtask check-deps`가 막는다.
 
+use crate::limits::{self, OutOfRange};
 use crate::project::{Asset, Channel, Clip, Insert, Lane, Pattern, Project, Signature};
 use crate::{AssetId, ChannelId, ClipId, Id, InsertId, LaneId, Ordered, PatternId, Table};
 use tunedora_base::Tempo;
@@ -17,10 +18,11 @@ impl Draft {
         &self.0
     }
 
-    pub fn new_id<K: Id>(&mut self) -> K {
+    pub fn new_id<K: Id>(&mut self) -> Result<K, OutOfRange> {
         let id = self.0.next_id;
+        limits::id(id)?;
         self.0.next_id += 1;
-        K::new(id)
+        Ok(K::new(id))
     }
 
     pub fn channels(&mut self) -> &mut Ordered<ChannelId, Channel> {

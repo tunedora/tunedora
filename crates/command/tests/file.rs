@@ -300,3 +300,69 @@ fn damaged_files_never_crash() {
     }
     assert!(opened > 100, "{opened}");
 }
+
+#[test]
+fn emptying_and_swapping_keep_what_we_do_not_know() {
+    let mut v = value(song().project());
+    v["patterns"][0]["parts"][0]["swing"] = json!(0.5);
+    v["channels"][0]["source"]["loop"] = json!([1, 2]);
+    v["format"] = json!([1, 7]);
+    let mut e = Executor::new(read(&v).unwrap());
+    let pattern = PatternId::new(v["patterns"][0]["id"].as_u64().unwrap());
+    let channel = ChannelId::new(v["channels"][0]["id"].as_u64().unwrap());
+    let all = {
+        let parts = &e.project().patterns().get(pattern).unwrap().parts;
+        let notes = parts.get(channel).unwrap().notes().iter();
+        notes.map(|n| n.place()).collect()
+    };
+    let commands = vec![
+        Command::EditNotes {
+            pattern: pattern.into(),
+            channel: channel.into(),
+            remove: all,
+            add: vec![],
+        },
+        Command::AddAsset {
+            temp: A,
+            asset: asset("other"),
+        },
+        Command::SetChannel {
+            id: channel.into(),
+            set: ChannelSet::Sample(Ref::New(A)),
+        },
+    ];
+    run(&mut e, commands).unwrap();
+    let after = value(e.project());
+    assert_eq!(after["patterns"][0]["parts"][0]["swing"], json!(0.5));
+    assert_eq!(after["channels"][0]["source"]["loop"], json!([1, 2]));
+    assert_eq!(after["format"], json!([1, 7]));
+}
+
+/// 번호를 끝까지 쓴 파일을 받아도, 저장하면 다시 열리는 곡이어야 한다
+#[test]
+fn running_out_of_ids_is_said_out_loud() {
+    const LAST: u64 = 1 << 52;
+    let lane = || {
+        let (temp, name, at) = (A, "L".into(), None);
+        vec![Command::AddLane { temp, name, at }]
+    };
+    for next in [u64::MAX, LAST + 1, LAST] {
+        let mut v = value(&Project::new());
+        v["next_id"] = json!(next);
+        let mut e = Executor::new(read(&v).unwrap());
+        while run(&mut e, lane()).is_ok() {}
+        assert!(read(&value(e.project())).unwrap() == *e.project());
+    }
+}
+
+/// 잘게 많은 것을 담은 파일이 오래 붙잡지 않는다
+#[test]
+fn a_great_many_lanes_open_quickly() {
+    let mut v = value(&Project::new());
+    v["lanes"] = (10..200_010)
+        .map(|n| json!({ "id": n, "name": "" }))
+        .collect();
+    let began = std::time::Instant::now();
+    assert_eq!(read(&v).unwrap().lanes().len(), 200_000);
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+}

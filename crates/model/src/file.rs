@@ -5,7 +5,7 @@
 //! - 남이 준 파일로 본다. 읽은 것은 모두 [`crate::limits`]로 검사한다
 
 use crate::extra::{Extra, Unknown};
-use crate::limits::OutOfRange;
+use crate::limits::{self, OutOfRange};
 use crate::{
     Asset, AssetId, AudioClip, Channel, ChannelId, Clip, ClipId, ClipSource, Color, Id, Insert,
     InsertId, Lane, LaneId, Note, NoteList, Ordered, Part, Pattern, PatternClip, PatternId,
@@ -117,8 +117,13 @@ fn rows<'a, K: Copy + 'a, V: Clone + 'a>(from: impl Iterator<Item = (K, &'a V)>)
 
 impl Project {
     pub fn to_json(&self) -> Result<Vec<u8>, FileError> {
+        #[expect(
+            clippy::unnecessary_min_or_max,
+            reason = "작은 번호가 오르면 뜻이 생긴다"
+        )]
+        let minor = MINOR.max(self.minor);
         let song = Song {
-            format: [MAJOR, MINOR],
+            format: [MAJOR, minor],
             next_id: self.next_id,
             bpm: self.tempo.bpm(),
             signature: self.signature,
@@ -164,21 +169,16 @@ impl Project {
             }))?,
             signature: song.signature,
             next_id: 0,
+            minor: song.format[1],
             extra: song.extra,
         };
         let notes = project.patterns.iter().flat_map(|(_, p)| p.parts.iter());
         let notes = notes.flat_map(|(_, part)| part.notes().iter().map(|n| n.id.0));
         // 적힌 번호를 믿지 않는다. 작으면 있는 것의 번호를 다시 쓰게 된다
         let used = notes.max().unwrap_or(0).max(last);
-        let next_id = used.checked_add(1).filter(|n| *n < u64::MAX / 2);
-        let next_id = next_id.ok_or(Broken::OutOfRange(OutOfRange {
-            what: "id",
-            min: 0.0,
-            max: (u64::MAX / 2) as f64,
-            got: used as f64,
-        }))?;
+        limits::id(used).map_err(Broken::from)?;
         let project = Self {
-            next_id: next_id.max(song.next_id.min(u64::MAX / 2)),
+            next_id: song.next_id.clamp(used + 1, limits::LAST_ID + 1),
             ..project
         };
         project.check()?;
@@ -186,19 +186,15 @@ impl Project {
     }
 }
 
-fn table<K: Id, V: Clone>(rows: Vec<Row<K, V>>, last: &mut u64) -> Result<Table<K, V>, Broken> {
-    let mut table = Table::default();
-    for row in rows {
-        if table.contains(row.id) {
-            return Err(twice(row.id));
-        }
-        *last = (*last).max(row.id.get());
-        table.set(row.id, row.item);
-    }
+fn table<K: Id, V>(rows: Vec<Row<K, V>>, last: &mut u64) -> Result<Table<K, V>, Broken> {
+    let rows: Vec<(K, V)> = rows.into_iter().map(|r| (r.id, r.item)).collect();
+    let table = Table::from_rows(rows).map_err(twice)?;
+    let biggest = table.iter().last().map_or(0, |(id, _)| id.get());
+    *last = (*last).max(biggest);
     Ok(table)
 }
 
-fn ordered<K: Id, V: Clone>(rows: Vec<Row<K, V>>, last: &mut u64) -> Result<Ordered<K, V>, Broken> {
+fn ordered<K: Id, V>(rows: Vec<Row<K, V>>, last: &mut u64) -> Result<Ordered<K, V>, Broken> {
     let order = rows.iter().map(|r| r.id).collect();
     Ok(Ordered::from_parts(table(rows, last)?, order))
 }
@@ -407,7 +403,7 @@ impl<K: Serialize, V: Serialize> Serialize for Table<K, V> {
     }
 }
 
-impl<'de, K: Id + Deserialize<'de>, V: Clone + Deserialize<'de>> Deserialize<'de> for Table<K, V> {
+impl<'de, K: Id + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> for Table<K, V> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let rows = Vec::<Row<K, V>>::deserialize(d)?;
         table(rows, &mut 0).map_err(|b| D::Error::custom(format!("{b:?}")))

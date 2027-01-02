@@ -245,7 +245,10 @@ impl Apply {
             ChannelSet::Color(color) => Box::new(move |c| c.color = color),
             ChannelSet::Sample(asset) => {
                 let asset = self.find(asset, |p, k| p.assets().contains(k))?;
-                Box::new(move |c| c.source = Source::sample(asset))
+                Box::new(move |c| match &mut c.source {
+                    Source::Sample(s) => s.asset = asset,
+                    other => *other = Source::sample(asset),
+                })
             }
             ChannelSet::Out(out) => {
                 let out = out.map(|o| self.insert(o)).transpose()?;
@@ -285,7 +288,7 @@ impl Apply {
                 Some(id) if free.remove(&id) => id,
                 Some(id) => return Err(Fault::NoteIdInUse(id.get())),
                 None => {
-                    let id = self.draft.new_id();
+                    let id = self.draft.new_id()?;
                     self.notes.push(id);
                     id
                 }
@@ -304,7 +307,7 @@ impl Apply {
         self.draft.patterns().change(pattern, |p| {
             let mut part = p.parts.get(channel).cloned().unwrap_or_default();
             result = part.edit(remove, &notes);
-            if part.notes().is_empty() {
+            if part.notes().is_empty() && part.extra.is_empty() {
                 p.parts.remove(channel);
             } else {
                 p.parts.set(channel, part);
@@ -432,7 +435,7 @@ impl Apply {
 
     /// 새 번호를 하나 만들어 임시 이름에 묶는다
     fn make<K: Id>(&mut self, temp: TempId) -> Result<K> {
-        let id: K = self.draft.new_id();
+        let id: K = self.draft.new_id()?;
         self.name(temp, id)?;
         Ok(id)
     }

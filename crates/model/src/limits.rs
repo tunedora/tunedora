@@ -14,6 +14,10 @@ const MAX_GAIN: f32 = 4.0;
 const MAX_NAME: usize = 200;
 const MAX_PATH: usize = 32_767;
 
+/// 가장 큰 번호. 만들 때도 읽을 때도 지킨다. 만들 때 넘기면 저장한 곡을 다시 열지 못한다.
+/// f64로 견줘도 1이 뭉개지지 않는 크기다
+pub const LAST_ID: u64 = 1 << 52;
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct OutOfRange {
     pub what: &'static str,
@@ -35,6 +39,10 @@ pub fn range(what: &'static str, got: f64, min: f64, max: f64) -> Result {
         max,
         got,
     })
+}
+
+pub fn id(id: u64) -> Result {
+    range("id", id as f64, 0.0, LAST_ID as f64)
 }
 
 pub fn name(name: &str) -> Result {

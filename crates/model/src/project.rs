@@ -17,6 +17,8 @@ use tunedora_base::{Flicks, Tempo, Ticks};
 pub struct Project {
     pub(crate) rev: u64,
     pub(crate) next_id: u64,
+    /// 읽은 파일의 형식 번호. 나중 판의 칸을 지닌 채 낮춰 적지 않는다
+    pub(crate) minor: u32,
     pub(crate) channels: Ordered<ChannelId, Channel>,
     pub(crate) patterns: Ordered<PatternId, Pattern>,
     pub(crate) lanes: Ordered<LaneId, Lane>,
@@ -260,6 +262,7 @@ impl Project {
         Self {
             rev: 0,
             next_id: 2,
+            minor: 0,
             channels: Ordered::default(),
             patterns: Ordered::default(),
             lanes: Ordered::default(),
@@ -392,7 +395,15 @@ impl Cost for Pattern {
 
 impl Cost for Part {
     fn beyond(&self, other: Option<&Self>) -> usize {
-        self.notes.beyond(other.map(|o| &o.notes))
+        /// 모르는 칸이 붙은 노트 하나에 드는 바이트. 어림한 값이다
+        const EACH: usize = 200;
+        let shared = |extra: &Arc<_>| {
+            let twin = other.and_then(|o| o.note_extra.as_ref());
+            twin.is_some_and(|t| Arc::ptr_eq(extra, t))
+        };
+        let extra = self.note_extra.as_ref().filter(|e| !shared(e));
+        let extra = extra.map_or(0, |e| e.len() * EACH);
+        extra + self.notes.beyond(other.map(|o| &o.notes))
     }
 }
 
