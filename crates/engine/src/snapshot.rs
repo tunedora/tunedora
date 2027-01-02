@@ -52,6 +52,8 @@ pub(crate) struct EdgePlan {
     pub delay: u32,
     /// 닫기 전에 기다릴 샘플 수. 지운 이펙트 안에 남은 소리가 이만큼 더 나온다
     pub linger: u32,
+    /// 이 길이 닿는 곳에서 마스터를 나갈 때까지의 샘플 수
+    pub rest: u32,
 }
 
 pub(crate) struct PatternPlan {

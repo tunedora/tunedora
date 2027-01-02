@@ -4,8 +4,8 @@ mod common;
 
 use common::{BEAT, Rig, asset, samplers, song};
 use tunedora_base::Sample;
-use tunedora_engine::{BlockTime, NoteEvent, Render, RtProcessor, TransportCmd};
-use tunedora_model::{InsertId, Project};
+use tunedora_engine::{BlockTime, MissingSound, NoteEvent, Render, RtProcessor, TransportCmd};
+use tunedora_model::{AssetId, InsertId, Project};
 
 const RATE: u32 = 48_000;
 
@@ -76,7 +76,7 @@ fn rig(effects: &[(u64, usize, f32, u32)]) -> Rig {
 }
 
 fn render(r: Rig) -> Vec<f32> {
-    let (mut render, mut out) = (Render::new(r.conductor, r.core), vec![]);
+    let (mut render, mut out) = (Render::new(r.conductor, r.core).unwrap(), vec![]);
     while let Some(block) = render.next_block() {
         out.extend_from_slice(block);
     }
@@ -132,6 +132,13 @@ fn it_starts_at_the_first_sample_and_ends_when_quiet() {
     assert!(echo > plain + 9600 * 10, "{echo} {plain}");
     let forever = made(&[(1, 9600, 1.0, 0)]);
     assert_eq!((forever - beats(4)) / 512, 30 * 48_000 / 512);
+}
+
+#[test]
+fn a_missing_sound_is_said_out_loud() {
+    let r = Rig::new(&two_roads(), RATE, samplers());
+    let refused = Render::new(r.conductor, r.core).err();
+    assert_eq!(refused, Some(MissingSound(AssetId(5))));
 }
 
 #[test]

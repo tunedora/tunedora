@@ -21,6 +21,6 @@ pub use crate::core::{
 pub use conductor::{Conductor, MakeInstrument, at_rate};
 pub use meter::MeterBoard;
 pub use node::{MAX_BLOCK, NoteEvent, NoteKind, RtProcessor};
-pub use render::Render;
+pub use render::{MissingSound, Render};
 pub use sample_player::{Playback, SamplePlayer};
 pub use snapshot::PlayMode;
