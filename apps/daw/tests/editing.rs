@@ -1,6 +1,7 @@
 //! 재생하면서 아무 편집이나 한다. 튀는 소리, 걸린 노트, 오디오 스레드의 할당이 하나도 없어야 한다.
 
 use std::sync::Arc;
+use tunedora_app::rack::Rack;
 use tunedora_base::rt::{CheckedAlloc, RtScope, violations};
 use tunedora_base::{Flicks, Qpc, Sample, Ticks};
 use tunedora_command::{
@@ -8,10 +9,10 @@ use tunedora_command::{
     Ref, TempId, Transaction, UserToken,
 };
 use tunedora_engine::{
-    BlockTime, Conductor, ControlMsg, EngineCore, MeterBoard, PlayMode, Playback, SamplePlayer,
-    TransportCmd,
+    BlockTime, Conductor, ControlMsg, EngineCore, MeterBoard, PlayMode, TransportCmd,
 };
 use tunedora_model::{Asset, AssetId, Id, Project};
+use tunedora_sampler::{PITCH, VOLUME};
 
 #[global_allocator]
 static ALLOC: CheckedAlloc = CheckedAlloc;
@@ -88,7 +89,7 @@ fn any_edit(d: &mut Dice, p: &Project) -> Vec<Command> {
     let on = d.roll(2) == 0;
     let some = |full: usize| full < 8;
     let gain = 0.5 + d.roll(100) as f32 / 100.0;
-    let one = match d.roll(30) {
+    let one = match d.roll(31) {
         0 if some(p.channels().len()) => {
             return vec![
                 Command::AddChannel {
@@ -183,6 +184,13 @@ fn any_edit(d: &mut Dice, p: &Project) -> Vec<Command> {
         23 | 24 => Command::SetInsert {
             id: insert,
             set: InsertSet::Out(Some(other)),
+        },
+        29 => Command::SetChannel {
+            id: channel,
+            set: ChannelSet::Param {
+                id: [VOLUME, PITCH][d.roll(2) as usize],
+                value: d.roll(24) as f64 - 12.0,
+            },
         },
         25 => Command::RemoveInsert { id: insert },
         26 => Command::SetLane {
@@ -280,14 +288,15 @@ impl Studio {
             .commit(user, Transaction { label, commands })
             .unwrap();
         let meters = Arc::new(MeterBoard::default());
-        let make = |_: &_, sound: Option<&Arc<Sample>>, rate| {
-            let sound = Arc::clone(sound?);
-            Some(Box::new(SamplePlayer::new(sound, Playback::OneShot, 60, rate)) as _)
-        };
         let project = executor.project().clone();
         let board = Arc::clone(&meters);
-        let (mut conductor, core) =
-            Conductor::new(project, RATE, Box::new([]), board, Box::new(make));
+        let (mut conductor, core) = Conductor::new(
+            project,
+            RATE,
+            Box::new([]),
+            board,
+            Rack::open().unwrap().instruments(),
+        );
         for (n, length) in LENGTHS.iter().enumerate() {
             let id: AssetId = done.id(TempId(n as u32)).unwrap();
             conductor.add_sound(id, Arc::new(hump(*length)));

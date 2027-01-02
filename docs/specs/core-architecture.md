@@ -118,7 +118,7 @@ enum RingRef { Edge(RingSlot), Dry(NodeHandle) }      // 지연 보상 링, 또�
 
 `NodeControl`은 노드 일반의 멈춤, 재개, 재시도, 사망 통보다. `engine`은 뜻을 해석하지 않고 `RtProcessor::control`로 넘긴다.
 
-**지금 있는 것(2단계).** `ControlMsg`는 트랜스포트, 패닉, 건반으로 칠 채널, 사라진 미디 입력, 끄는 동안의 음량이다. 묶음(`Batch`)은 노드, 스트립(음량과 팬), 길(지연 줄과 여닫기), 음량, 스냅샷을 담는다. 파라미터(`ParamSet`)는 플러그인을 꽂을 때(2.5), 편집 번호와 `NodeControl`은 외부 플러그인이 생길 때(5A) 더한다. 아래는 그때까지를 포함한 그림이다.
+**지금 있는 것(2단계).** `ControlMsg`는 트랜스포트, 패닉, 건반으로 칠 채널, 사라진 미디 입력, 끄는 동안의 음량이다. 묶음(`Batch`)은 노드, 스트립(음량과 팬), 길(지연 줄과 여닫기), 음량, 스냅샷을 담는다. 노브(`SetParam`)는 악기의 번호, 노브의 번호, 값이고, 오디오가 블록의 처음에 악기에 알린다. 끄는 동안에는 음량과 같은 길로 바로 간다. 편집 번호와 `NodeControl`은 외부 플러그인이 생길 때(5A) 더한다. 아래는 그때까지를 포함한 그림이다.
 
 - 묶음은 하나씩 보낸다. 앞의 것의 번호가 `MeterBoard.applied`에 뜬 뒤에 다음 것을 만든다. 그동안 곡이 열 번 바뀌어도 마지막 것만 보낸다.
 - 큰 곡(채널 60, 인서트 28, 클립 1,600, 노트 10만)에서 묶음을 만드는 데 0.34ms, 꽂는 블록은 1.11ms, 다른 블록은 1.06ms다(중앙값, 2027-01-02, i5-1335U, `big_song` 예제) `[측정]`.
@@ -1120,31 +1120,41 @@ typedef struct td_plugin_ai {        // 전부 [main-thread]
 각 크레이트는 `crate-type = ["rlib", "cdylib"]`다. 정적으로 함께 링크하면 7개의 `clap_entry` 심볼이 충돌하므로 나눠 내보낸다.
 
 ```rust
-const ENTRY: clap_plugin_entry = tunedora_sdk::entry!(MyPlugin);
+tunedora_sdk::export!(MyPlugin);
 
-/// DAW가 정적으로 등록할 때 쓴다
-pub static BUILTIN_ENTRY: clap_plugin_entry = ENTRY;
+// 위의 한 줄이 아래 둘을 만든다
+pub static ENTRY: clap_plugin_entry = tunedora_sdk::entry::<MyPlugin>();   // DAW가 함께 링크해서 쓴다
 
-/// 배포용 .clap에서만 내보낸다
-#[cfg(feature = "clap-export")]
+#[cfg(feature = "clap-export")]                                            // 배포용 .clap에서만 내보낸다
 #[unsafe(no_mangle)]
-pub static clap_entry: clap_plugin_entry = ENTRY;
+pub static clap_entry: clap_plugin_entry = tunedora_sdk::entry::<MyPlugin>();
 ```
 
-- **DAW:** `rlib`을 링크하고 `BUILTIN_ENTRY`를 등록한다. `plugin/host`가 받는 것은 `&'static clap_plugin_entry`뿐이다. 호출은 외부 플러그인과 같은 CLAP 함수 표로 한다. Rust 트레이트로 부르는 길은 없다.
+- **DAW:** `rlib`을 링크하고 `ENTRY`를 등록한다. `plugin/host`가 받는 것은 `&'static clap_plugin_entry`뿐이다. 호출은 외부 플러그인과 같은 CLAP 함수 표로 한다. Rust 트레이트로 부르는 길은 없다.
 - **배포:** `xtask bundle`이 플러그인마다 `clap-export`를 켜 따로 빌드하고 `.clap`으로 이름을 바꾼다.
 - **뒷문 검사:** 내장은 `plugin/sdk`와 `dsp`에만 의존한다(`xtask check-deps`). 내장에 새 호스트 기능이 필요하면 CLAP 확장으로 만들어 외부에도 연다.
 - **CI:** 같은 입력을 정적 링크와 `.clap`으로 돌려 출력을 비교하고, 샌드박스가 생기기 전(4단계까지)에는 시험 코드가 `.clap`을 바로 불러오고, 5단계부터는 샌드박스에 띄운다. 모두 `clap-validator`를 통과시킨다.
 - `sdk`는 `process`의 패닉을 잡아 무음과 결함 표시로 바꾼다. 릴리스도 `panic = "unwind"`다. 접근 위반은 막지 못하므로 내장에서 `unsafe`는 `sdk`와 `dsp`에만 허용한다.
 
-### 4.6 `sdk`의 상태와 파라미터 ID
+### 4.6 `sdk`의 모양, 상태와 파라미터 ID
+
+플러그인은 트레이트 둘만 구현한다. `unsafe`도, CLAP도, 블록 안의 시각도 모른다.
+
+- `Plugin`: 이름과 노브의 목록, 켤 때 새로 만드는 `new`. 여기서는 할당해도 된다.
+- `Processor`: `param`, `note_on`, `note_off`, `choke`, `render`, `reset`. `sdk`가 블록을 사건마다 잘라 차례로 부르므로 노트와 노브가 늘 제 샘플에서 걸린다.
+- `is_silent`가 참이면 호스트는 다음 사건까지 부르지 않는다.
+
+**호스트 쪽(`plugin/host`).** 메인은 `Plugin`을, 오디오는 `Node`를 쥔다. 둘이 함께 실체를 쥐고, 마지막 하나가 메인에서 사라질 때 없앤다. CLAP의 오디오 스레드는 역할이므로, 돌려받은 `Node`를 메인이 버릴 때 `stop_processing`만 그 역할로 부른다.
+
+**내장 악기의 상태는 모두 곡에 있다.** 소리나 장치가 바뀌면 악기를 새로 만들고 노브 값을 곡에서 맞춘다. 실체를 붙들어 두고 다시 켜는 것은 곡에 다 적을 수 없는 상태가 있는 외부 플러그인에서 한다(5A).
+
 
 내장과 템플릿 플러그인이 함께 쓰는 규칙이다.
 
-- 상태는 `"TDPS"`, 형식 버전(`sdk`), 상태 버전(플러그인), 파라미터 ID와 값의 목록, 플러그인 고유 데이터 순서로 저장한다.
-- 옛 상태 버전은 플러그인이 등록한 이전 함수를 차례로 거쳐 읽는다. 자기보다 새로운 버전은 읽지 않고 `false`를 돌려준다. 호스트는 청크를 그대로 보존한다.
+- 지금의 형식 1은 `"TDPS"`, 형식 버전(`sdk`), 파라미터의 수, 파라미터 ID와 값의 목록이다. 숫자는 리틀 엔디언이다.
+- 형식 2에 상태 버전(플러그인)과 플러그인 고유 데이터를 더한다. 노브 말고 저장할 것이 있는 플러그인이 처음 생길 때다. 그때 옛 상태 버전은 플러그인이 등록한 이전 함수를 차례로 거쳐 읽는다. 자기보다 새로운 버전은 읽지 않고 `false`를 돌려준다. 호스트는 청크를 그대로 보존한다.
 - 목록에 없는 파라미터는 기본값으로 채우고, 모르는 ID는 무시한다.
-- **한 번 배포한 파라미터 ID는 다시 쓰지 않는다.** 지운 ID는 `retired` 목록에 남기고, 겹치면 컴파일되지 않는다. 뜻이나 범위가 바뀌면 새 ID를 만든다.
+- **한 번 배포한 파라미터 ID는 다시 쓰지 않는다.** ID가 겹치면 컴파일되지 않는다. 처음 지우는 ID가 생기면 `retired` 목록을 만들어 거기 남기고, 그것과 겹쳐도 컴파일되지 않게 한다. 뜻이나 범위가 바뀌면 새 ID를 만든다.
 
 ### 4.7 플러그인 노브의 연동
 

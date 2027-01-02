@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use tunedora_base::Sample;
 use tunedora_base::rt::{CheckedAlloc, RtScope, violations};
-use tunedora_engine::{MAX_BLOCK, NoteEvent, NoteKind, RtProcessor};
+use tunedora_engine::{EventKind, MAX_BLOCK, NodeEvent, RtProcessor};
 use tunedora_plugin_host::{Module, Plugin, PluginError};
 use tunedora_sampler::{PITCH, VOLUME};
 
@@ -26,13 +26,13 @@ fn sampler(sound: Option<Vec<[f32; 2]>>) -> Plugin {
     plugin
 }
 
-fn on(at: u32, id: u32, key: u8) -> NoteEvent {
-    let kind = NoteKind::On { key, vel: 1.0 };
-    NoteEvent { at, id, kind }
+fn on(at: u32, id: u32, key: u8) -> NodeEvent {
+    let kind = EventKind::On { key, vel: 1.0 };
+    NodeEvent { at, id, kind }
 }
 
 /// 블록 하나. 그동안 할당하지 않는지도 본다
-fn block(node: &mut impl RtProcessor, frames: usize, events: &[NoteEvent]) -> Vec<[f32; 2]> {
+fn block(node: &mut impl RtProcessor, frames: usize, events: &[NodeEvent]) -> Vec<[f32; 2]> {
     let mut out = vec![[0.0; 2]; frames];
     let before = violations();
     {
@@ -110,10 +110,10 @@ fn it_sleeps_when_done_and_wakes_for_a_note() {
         let out = block(&mut node, 200, &[on(20, 1, 60)]);
         assert_eq!(out[20..120], wave(100, 0.01));
         // 꺼진 뒤에 온 떼기는 아무 일도 하지 않는다
-        let off = NoteEvent {
+        let off = NodeEvent {
             at: 0,
             id: 1,
-            kind: NoteKind::Off,
+            kind: EventKind::Off { key: 60 },
         };
         assert!(block(&mut node, 200, &[off]).iter().all(|s| *s == [0.0; 2]));
     }

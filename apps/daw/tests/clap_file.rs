@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use tunedora_base::Sample;
-use tunedora_engine::{NoteEvent, NoteKind, RtProcessor};
+use tunedora_engine::{EventKind, NodeEvent, RtProcessor};
 use tunedora_platform::library::Library;
 use tunedora_plugin_host::Module;
 use tunedora_sampler::{PITCH, VOLUME};
@@ -22,14 +22,14 @@ fn play(module: &Module) -> Vec<[u32; 2]> {
     let mut node = plugin.activate(48_000).unwrap();
     let mut out = vec![];
     for n in 0..60 {
-        let kind = NoteKind::On {
+        let kind = EventKind::On {
             key: 40 + n as u8,
             vel: 0.1 + n as f32 / 100.0,
         };
         let mut block = [[0.0; 2]; 480];
         node.process(
             &mut block,
-            &[NoteEvent {
+            &[NodeEvent {
                 at: n * 7,
                 id: n,
                 kind,

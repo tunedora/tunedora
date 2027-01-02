@@ -8,7 +8,6 @@ pub struct Args {
     /// 늘 미리 넣어 둘 여분의 블록 수
     pub spare: u32,
     pub kick: Option<String>,
-    pub keys: KeySound,
     pub seconds: Option<f64>,
     pub faults: Faults,
     /// 블록마다의 시각을 적을 파일
@@ -27,12 +26,6 @@ impl Block {
             Period::Near(n) => Some(n),
         }
     }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum KeySound {
-    Kick,
-    Tone,
 }
 
 /// 시험할 때 일부러 낼 고장
@@ -54,7 +47,6 @@ impl Args {
             block: Block(Period::Default),
             spare: 0,
             kick: None,
-            keys: KeySound::Kick,
             seconds: None,
             faults: Faults::default(),
             log: None,
@@ -91,13 +83,6 @@ impl Args {
             "--spare" => self.spare = value.parse().ok().filter(|n| *n <= 8)?,
             "--log" => self.log = Some(value.to_owned()),
             "--kick" => self.kick = Some(value.to_owned()),
-            "--keys" => {
-                self.keys = match value {
-                    "kick" => KeySound::Kick,
-                    "tone" => KeySound::Tone,
-                    _ => return None,
-                };
-            }
             "--seconds" => {
                 let seconds = value.parse().ok()?;
                 self.seconds = Some(seconds).filter(|s| (0.1..=86_400.0).contains(s));
@@ -134,13 +119,13 @@ mod tests {
     #[test]
     fn reads_every_option() {
         let a = parse(
-            "--bpm 127.5 --block 256 --keys tone --seconds 3 --test-skip 5,9 --test-mute --test-late 7:14",
+            "--bpm 127.5 --block 256 --seconds 3 --test-skip 5,9 --test-mute --test-late 7:14",
         )
         .unwrap()
         .unwrap();
         assert_eq!(a.tempo.bpm(), 127.5);
         assert_eq!(a.block, Block(Period::Near(256)));
-        assert_eq!((a.keys, a.seconds), (KeySound::Tone, Some(3.0)));
+        assert_eq!(a.seconds, Some(3.0));
         assert!(a.faults.mute);
         assert_eq!(a.faults.skip, [5, 9]);
         assert_eq!(a.faults.late, [(7, Duration::from_millis(14))]);

@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+use tunedora_app::rack::Rack;
 use tunedora_base::hist::Histogram;
 use tunedora_base::{Flicks, Qpc, Sample, Ticks};
 use tunedora_command::{
     ChannelSet, Command, Executor, NewNote, NewSource, Ref, TempId, Transaction, UserToken,
 };
-use tunedora_engine::{BlockTime, Conductor, MeterBoard, Playback, SamplePlayer, TransportCmd};
+use tunedora_engine::{BlockTime, Conductor, MeterBoard, TransportCmd};
 use tunedora_model::{Asset, AssetId, Project};
 
 const CHANNELS: u32 = 60;
@@ -118,17 +119,13 @@ fn main() {
         .expect("바른 명령이다");
 
     let meters = Arc::new(MeterBoard::default());
-    let make = |_: &_, sound: Option<&Arc<Sample>>, rate| {
-        let sound = Arc::clone(sound?);
-        Some(Box::new(SamplePlayer::new(sound, Playback::OneShot, 60, rate)) as _)
-    };
     let project = executor.project().clone();
     let (mut conductor, mut core) = Conductor::new(
         project,
         48_000,
         Box::new([]),
         meters.clone(),
-        Box::new(make),
+        Rack::open().expect("내장이다").instruments(),
     );
     let sound = Sample {
         rate: 48_000,

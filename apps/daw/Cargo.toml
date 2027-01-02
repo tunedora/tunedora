@@ -6,6 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "tunedora_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tunedora"
+path = "src/main.rs"
+
 [features]
 default = ["ai"]
 # 꺼도 나머지 기능이 모두 되어야 한다

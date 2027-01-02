@@ -1,14 +1,12 @@
 //! 화면이 생기기 전까지 쓰는 작은 곡. 킥이 박마다 울리고 건반 채널이 하나 있다.
 
-use crate::args::KeySound;
-use std::sync::Arc;
 use tunedora_base::{Sample, Ticks};
 use tunedora_command::{
     ChannelSet, Command, CommandError, Executor, NewNote, NewSource, Ref, TempId, Transaction,
     UserToken,
 };
-use tunedora_engine::{MakeInstrument, Playback, SamplePlayer};
-use tunedora_model::{Asset, AssetId, ChannelId, Project, Source};
+use tunedora_model::{Asset, AssetId, ChannelId, Project};
+use tunedora_sampler::{PITCH, ROOT};
 
 pub struct Demo {
     pub project: Project,
@@ -17,15 +15,16 @@ pub struct Demo {
     pub keys: ChannelId,
 }
 
-const KEYS: &str = "Keys";
 /// 컴퓨터 키보드의 Z가 내는 음. 여기서 킥이 원래 높이로 난다
 pub const LIVE_KEY: u8 = 48;
+/// 샘플러가 원래 높이로 내는 건반과의 차이
+const LIVE_PITCH: f64 = ROOT as f64 - LIVE_KEY as f64;
 const BEATS: u64 = 1_000_000;
 
-pub fn demo(bpm: f64, kick: &Sample, sound: KeySound) -> Result<Demo, CommandError> {
+pub fn demo(bpm: f64, kick: &Sample) -> Result<Demo, CommandError> {
     let [asset, drum, keys, beat, lane, clip] = [0, 1, 2, 3, 4, 5].map(TempId);
     let name = String::from;
-    let mut commands = vec![
+    let commands = vec![
         Command::SetTempo(bpm),
         Command::AddAsset {
             temp: asset,
@@ -50,8 +49,19 @@ pub fn demo(bpm: f64, kick: &Sample, sound: KeySound) -> Result<Demo, CommandErr
         },
         Command::AddChannel {
             temp: keys,
-            name: name(KEYS),
+            name: name("Keys"),
             at: None,
+        },
+        Command::SetChannel {
+            id: Ref::New(keys),
+            set: ChannelSet::Sample(Ref::New(asset)),
+        },
+        Command::SetChannel {
+            id: Ref::New(keys),
+            set: ChannelSet::Param {
+                id: PITCH,
+                value: LIVE_PITCH,
+            },
         },
         Command::AddPattern {
             temp: beat,
@@ -88,12 +98,6 @@ pub fn demo(bpm: f64, kick: &Sample, sound: KeySound) -> Result<Demo, CommandErr
             },
         },
     ];
-    if sound == KeySound::Kick {
-        commands.push(Command::SetChannel {
-            id: Ref::New(keys),
-            set: ChannelSet::Sample(Ref::New(asset)),
-        });
-    }
     let mut executor = Executor::new(Project::new());
     let user = UserToken::issue();
     let label = name("Demo");
@@ -110,34 +114,4 @@ pub fn demo(bpm: f64, kick: &Sample, sound: KeySound) -> Result<Demo, CommandErr
             .unwrap_or(ChannelId(0)),
         project: executor.project().clone(),
     })
-}
-
-/// 채널마다 시험용 악기를 만든다
-pub fn instruments() -> MakeInstrument {
-    Box::new(|channel, sound, rate| {
-        let keys = *channel.name == *KEYS;
-        let player = match (&channel.source, sound) {
-            (Source::Sample(_), Some(sound)) => {
-                let root = if keys { LIVE_KEY } else { 60 };
-                SamplePlayer::new(Arc::clone(sound), Playback::OneShot, root, rate)
-            }
-            (Source::Empty, _) if keys => {
-                SamplePlayer::new(Arc::new(tone()), Playback::Loop, 69, rate)
-            }
-            _ => return None,
-        };
-        Some(Box::new(player))
-    })
-}
-
-/// 누르는 동안 되풀이할 소리. 한 바퀴가 440Hz다
-fn tone() -> Sample {
-    let wave = |n: u32| {
-        let x = f64::from(n) / 100.0 * std::f64::consts::TAU;
-        ((x.sin() + 0.3 * (2.0 * x).sin() + 0.12 * (3.0 * x).sin()) * 0.3) as f32
-    };
-    Sample {
-        rate: 44_000,
-        frames: (0..100).map(|n| [wave(n); 2]).collect(),
-    }
 }
