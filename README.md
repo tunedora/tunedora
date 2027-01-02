@@ -24,6 +24,7 @@ Rust로 처음부터 만들고 있는 DAW입니다. 별도의 오디오 프레�
 
 ## 문서
 
+- [docs/principles.md](docs/principles.md): 튠도라를 어떤 원칙으로 만드는지, 왜 그런지 적었습니다.
 - [docs/architecture.md](docs/architecture.md): 전체 구조를 설명합니다. 여기부터 읽으시면 됩니다.
 - [docs/direction.md](docs/direction.md): 지금 단계와 다음 단계를 정리했습니다.
 - [docs/decisions.md](docs/decisions.md): 무엇을 왜 정했는지 기록했습니다.

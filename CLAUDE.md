@@ -1,6 +1,6 @@
 # Tunedora에서 일하는 AI 세션이 지킬 것
 
-- 시작하기 전에 `docs/architecture.md`, `docs/direction.md`, `docs/plan.md`를 읽는다. 단계마다 만드는 것과 확인하는 것은 `plan.md`에 있다. 맡은 폴더에 `REVIEW.md`가 있으면 그것도 읽는다.
+- 시작하기 전에 `docs/principles.md`, `docs/architecture.md`, `docs/direction.md`, `docs/plan.md`를 읽는다. 설계가 갈리면 `principles.md`에 비춰 정하고, 어겨야 하면 `decisions.md`에 어느 원칙을 왜 어기는지 적는다. 단계마다 만드는 것과 확인하는 것은 `plan.md`에 있다. 맡은 폴더에 `REVIEW.md`가 있으면 그것도 읽는다.
 - 설계를 정하거나 바꾸면 `docs/decisions.md`에 이유와 함께 한 줄 남긴다. 재지 않은 숫자는 재지 않았다고 적는다.
 - 맡은 크레이트 밖은 고치지 않는다. 의존 표를 바꿔야 하면 멈추고 묻는다.
 
