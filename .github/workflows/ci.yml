@@ -23,6 +23,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo xtask check-deps
+      - run: cargo xtask licenses
       # 내장 플러그인을 .clap으로 만들어도 소리가 똑같아야 한다
       - run: cargo xtask bundle
       - run: cargo test -p tunedora --test clap_file --locked -- --ignored
