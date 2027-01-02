@@ -1,25 +1,6 @@
 //! 박자에서 샘플 자리를 구한다.
 
-/// 2^7·3^2·5·7. 3, 5, 7, 9잇단이 모두 딱 떨어지고, 한 박이 96, 480, 960, 1920칸인 파일을
-/// 반올림 없이 옮길 수 있다
-pub const TICKS_PER_BEAT: u64 = 40_320;
-
-/// 1분에 몇 박인지. 1000분의 1 단위라 계산이 정수로 떨어진다
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Tempo(u32);
-
-impl Tempo {
-    /// 10에서 999까지만 받는다
-    pub fn from_bpm(bpm: f64) -> Option<Self> {
-        (10.0..=999.0)
-            .contains(&bpm)
-            .then(|| Self((bpm * 1000.0).round() as u32))
-    }
-
-    pub fn bpm(self) -> f64 {
-        f64::from(self.0) / 1000.0
-    }
-}
+pub use tunedora_base::{TICKS_PER_BEAT, Tempo};
 
 #[derive(Copy, Clone, Debug)]
 pub struct BeatClock {
@@ -33,7 +14,7 @@ impl BeatClock {
     /// 앞의 박에 더해 가지 않고 늘 처음부터 센다. 그래서 오래 틀어도 밀리지 않는다.
     pub fn sample_at(&self, tick: u64) -> u64 {
         let num = u128::from(tick) * u128::from(self.rate) * 60_000;
-        let den = u128::from(self.tempo.0) * u128::from(TICKS_PER_BEAT);
+        let den = u128::from(self.tempo.milli()) * u128::from(TICKS_PER_BEAT);
         ((num + den / 2) / den) as u64
     }
 }
