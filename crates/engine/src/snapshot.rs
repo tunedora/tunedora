@@ -167,6 +167,12 @@ struct Placed {
 }
 
 impl Snapshot {
+    /// 마지막 클립이 끝나는 자리
+    pub fn end(&self) -> u64 {
+        let clips = self.clips.last().map_or(0, |c| c.span.reach);
+        clips.max(self.sounds.last().map_or(0, |c| c.span.reach))
+    }
+
     pub fn channel(&self, id: ChannelId) -> Option<usize> {
         self.channels.binary_search_by_key(&id, |c| c.id).ok()
     }

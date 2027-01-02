@@ -42,6 +42,8 @@ pub struct Conductor {
     /// 마지막으로 보낸 것
     graph: Graph,
     sent: u64,
+    /// 마지막으로 보낸 곡의 길이(샘플)
+    end: u64,
     /// 늦게 정한 값이 이긴다
     turn: u64,
     /// 올린 소리와 올린 차례
@@ -200,6 +202,7 @@ impl Conductor {
             changed: true,
             graph: Graph::default(),
             sent: 0,
+            end: 0,
             turn: 0,
             sounds: HashMap::new(),
             bin: Vec::new(),
@@ -294,6 +297,27 @@ impl Conductor {
         for set in now.iter().filter_map(|h| self.waiting.remove(h)) {
             let _ = self.control.push(ControlMsg::Levels(DragLevels(set)));
         }
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// 들어간 소리가 마스터로 나올 때까지 늦는 샘플 수. 화면의 재생 위치는 이만큼 앞서 있다
+    pub fn latency(&self) -> u32 {
+        let master = self.project.master();
+        let arrives = |order: Order| order.arrives.get(&master).copied();
+        self.order().and_then(arrives).unwrap_or(0) + self.latency_of(master)
+    }
+
+    /// 한 블록에 너무 많아 버린 노트의 수
+    pub(crate) fn dropped(&self) -> u32 {
+        self.meters.dropped()
+    }
+
+    /// 마지막 클립이 끝나는 자리(샘플). 꺼 둔 것은 세지 않는다
+    pub fn song_frames(&self) -> u64 {
+        self.end
     }
 
     /// 묶음을 아직 보내는 중이거나 옛것이 다 사라지지 않았다
@@ -403,7 +427,7 @@ impl Conductor {
         };
         while let Some(at) = ready.pop() {
             order.inserts.push(at);
-            let leaves = order.arrives.get(&at).copied().unwrap_or(0) + self.latency(at);
+            let leaves = order.arrives.get(&at).copied().unwrap_or(0) + self.latency_of(at);
             for to in next.remove(&at).unwrap_or_default() {
                 let arrives = order.arrives.entry(to).or_default();
                 *arrives = (*arrives).max(leaves);
@@ -424,7 +448,7 @@ impl Conductor {
         Some(order)
     }
 
-    fn latency(&self, id: InsertId) -> u32 {
+    fn latency_of(&self, id: InsertId) -> u32 {
         match self.graph.inserts.get(&id) {
             Some(i) => i.nodes.iter().map(|n| n.1).sum(),
             None => {
@@ -559,6 +583,7 @@ impl Conductor {
     fn batch(&mut self, parts: Parts, order: &Order, first: bool) -> Box<Batch> {
         let (edges_in, plans) = self.plan_edges(&parts, order, first);
         let snapshot = self.snapshot(order, plans);
+        self.end = snapshot.end();
         self.turn += 1;
         let turn = self.turn;
         let set = |(strip, levels)| SetLevels {
@@ -597,7 +622,7 @@ impl Conductor {
         let arrives = |id: InsertId| order.arrives.get(&id).copied().unwrap_or(0);
         let leaves = |from: From| match from {
             From::Channel(_) => 0,
-            From::Insert(id) => arrives(id) + self.latency(id),
+            From::Insert(id) => arrives(id) + self.latency_of(id),
         };
         let delays: Vec<u32> = (self.graph.edges.iter())
             .map(|e| arrives(e.to).saturating_sub(leaves(e.from)))
@@ -607,7 +632,7 @@ impl Conductor {
         let lingers: Vec<u32> = (self.graph.edges.iter())
             .map(|e| match e.from {
                 From::Insert(id) if self.graph.inserts.get(&id).is_some_and(|i| i.gone) => {
-                    self.latency(id)
+                    self.latency_of(id)
                 }
                 From::Channel(id) if self.graph.channels.get(&id).is_some_and(|c| c.gone) => {
                     fade_frames(self.rate)
