@@ -59,7 +59,8 @@ pub(crate) enum Dragged {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TransportCmd {
     Play,
-    /// 멈추고 틀기 시작한 자리로 돌아간다. 누르고 있는 건반은 둔다
+    /// 멈추고 틀기 시작한 자리로 돌아간다. 누르고 있는 건반과, 끝까지 트는 소리와 울림은 둔다.
+    /// 이미 멈춰 있으면 울리는 것을 모두 끈다
     Stop,
     Seek(Ticks),
     /// 이 구간을 되풀이한다
@@ -370,6 +371,8 @@ impl EngineCore {
             match msg {
                 ControlMsg::Transport(TransportCmd::Play) => t.playing = true,
                 ControlMsg::Transport(TransportCmd::Stop) => {
+                    // 멈춘 채 다시 누르면 남아 울리던 것도 그친다
+                    panic |= !t.playing;
                     t.playing = false;
                     t.position = clock.sample_at(t.cue.0);
                     jumped = true;
@@ -493,10 +496,19 @@ impl EngineCore {
     fn follow(&mut self, old: &Snapshot) {
         let new = &self.snapshot;
         let t = &mut self.transport;
+        let inside = around(old, t).is_some_and(|(_, to)| t.position < to);
         if old.clock != new.clock {
             // 빠르기가 바뀌어도 곡의 같은 자리다
             let tick = old.clock.first_tick(t.position).max(t.played);
             (t.position, t.played) = (new.clock.sample_at(tick), tick);
+        }
+        // 되풀이의 마지막 샘플에 있었으면 반올림으로 끝을 넘을 수 있다. 그대로 두면 빠져나간다
+        let over = |(from, to)| (inside && t.position >= to).then_some(from);
+        let back = around(new, t)
+            .filter(|_| old.clock != new.clock)
+            .and_then(over);
+        if let Some(from) = back {
+            (t.position, t.played) = (from, 0);
         }
         let moved = |n: u32| {
             let id = old.channels.get(n as usize)?.id;
@@ -516,6 +528,9 @@ impl EngineCore {
                     .map_or(0, |end| end.saturating_sub(t.position));
                 note.end = Some(self.device_time + left);
             }
+        }
+        if back.is_some() {
+            self.cut(0);
         }
     }
 
@@ -554,7 +569,7 @@ impl EngineCore {
     fn timeline(&mut self, frames: u32) {
         let mut at = 0;
         while at < frames {
-            let around = self.around();
+            let around = around(&self.snapshot, &self.transport);
             if let (PlayMode::Pattern(_), Some((_, to))) = (self.transport.mode, around)
                 && self.transport.position >= to
             {
@@ -579,24 +594,6 @@ impl EngineCore {
                 } else {
                     self.cut_next = true;
                 }
-            }
-        }
-    }
-
-    /// 되풀이할 구간. 샘플이다
-    fn around(&self) -> Option<(u64, u64)> {
-        let clock = &self.snapshot.clock;
-        match self.transport.mode {
-            PlayMode::Song => {
-                let (from, to) = self.transport.around?;
-                let (from, to) = (clock.sample_at(from.0), clock.sample_at(to.0));
-                Some((from, to.max(from + MIN_LOOP)))
-            }
-            PlayMode::Pattern(id) => {
-                // 아주 짧은 패턴은 여러 번을 한 번으로 친다
-                let len = self.snapshot.pattern(id)?.len;
-                let least = clock.first_tick(MIN_LOOP);
-                Some((0, clock.sample_at(len * least.div_ceil(len))))
             }
         }
     }
@@ -708,6 +705,24 @@ impl EngineCore {
             }
         }
         settled
+    }
+}
+
+/// 되풀이할 구간. 샘플이다
+fn around(snapshot: &Snapshot, t: &Transport) -> Option<(u64, u64)> {
+    let clock = &snapshot.clock;
+    match t.mode {
+        PlayMode::Song => {
+            let (from, to) = t.around?;
+            let (from, to) = (clock.sample_at(from.0), clock.sample_at(to.0));
+            Some((from, to.max(from + MIN_LOOP)))
+        }
+        PlayMode::Pattern(id) => {
+            // 아주 짧은 패턴은 여러 번을 한 번으로 친다
+            let len = snapshot.pattern(id)?.len;
+            let least = clock.first_tick(MIN_LOOP);
+            Some((0, clock.sample_at(len * least.div_ceil(len))))
+        }
     }
 }
 
@@ -915,6 +930,7 @@ fn send(
             on: plan.on,
             delay: plan.delay,
             linger: plan.linger,
+            rest: plan.rest,
             fade,
         };
         let to = (plan.to as usize)

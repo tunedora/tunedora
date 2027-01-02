@@ -13,7 +13,7 @@ const PER_OCTAVE: usize = 8;
 const OCTAVES: usize = 3;
 /// 한 번에 셈하는 샘플 수
 const LANES: usize = 8;
-const MAX_TAPS: usize = REACH * 2 << OCTAVES;
+const MAX_TAPS: usize = (REACH * 2) << OCTAVES;
 
 /// 속도 하나에 쓰는 계수
 struct Band {

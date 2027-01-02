@@ -73,6 +73,10 @@ impl Processor for Sampler {
     }
 
     fn note_on(&mut self, note: Note, vel: f32) {
+        if self.voices.is_empty() {
+            // 아무것도 울리지 않을 때 돌린 것은 미끄러질 까닭이 없다. 첫머리가 달라지면 안 된다
+            self.volume = Ramp::new(self.volume.target());
+        }
         self.voices.start(note, vel);
     }
 

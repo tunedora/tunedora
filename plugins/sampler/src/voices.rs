@@ -104,7 +104,7 @@ impl Voices {
         let (sinc, frames) = (self.sinc, sound.frames());
         let (ratio, semitones) = (self.ratio, self.semitones);
         self.list.retain_mut(|v| {
-            let key = f64::from(v.note.key - ROOT);
+            let key = f64::from(v.note.key) - f64::from(ROOT);
             let speed = ratio * ((key + semitones) / 12.0).exp2();
             let reader = sinc.at_speed(speed);
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {

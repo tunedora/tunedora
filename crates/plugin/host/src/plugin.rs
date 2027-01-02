@@ -1,12 +1,11 @@
 use crate::events::{EventList, NO_OUTPUT};
-use crate::host::HostSide;
+use crate::host::HostBox;
 use crate::lend::Lent;
 use crate::node::{MAX_FRAMES, Node};
 use crate::params::{self, ParamInfo};
 use crate::stream;
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
-use std::pin::Pin;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,9 +35,12 @@ pub enum PluginError {
     Activate,
 }
 
-/// 플러그인이 든 묶음. 함께 링크한 것도 `.clap` 파일도 같은 모양이다
+/// 플러그인이 든 묶음. 함께 링크한 것도 `.clap` 파일도 같은 모양이다. 연 스레드를 떠나지 않는다
 #[derive(Clone)]
-pub struct Module(Arc<Opened>);
+pub struct Module {
+    opened: Arc<Opened>,
+    _main: PhantomData<*const ()>,
+}
 
 struct Opened {
     entry: &'static clap_plugin_entry,
@@ -62,7 +64,9 @@ impl Drop for Opened {
 impl Module {
     /// # Safety
     ///
-    /// `entry`는 CLAP의 약속을 지키는 플러그인의 것이어야 한다. 메인 스레드에서 부른다.
+    /// - `entry`는 CLAP의 약속을 지키는 플러그인의 것이어야 한다.
+    /// - 이 스레드가 그 플러그인들의 메인 스레드다. 여기서 만든 [`Node`]는 다른 스레드에서 돌려도 되지만
+    ///   이 스레드로 돌려받아 버려야 한다.
     pub unsafe fn open(entry: &'static clap_plugin_entry) -> Result<Self, PluginError> {
         if !clap_version_is_compatible(entry.clap_version) {
             return Err(PluginError::Version);
@@ -77,7 +81,10 @@ impl Module {
         // SAFETY: 위와 같다
         let factory = unsafe { get(CLAP_PLUGIN_FACTORY_ID.as_ptr()) };
         match NonNull::new(factory.cast_mut().cast()) {
-            Some(factory) => Ok(Self(Arc::new(Opened { entry, factory }))),
+            Some(factory) => Ok(Self {
+                opened: Arc::new(Opened { entry, factory }),
+                _main: PhantomData,
+            }),
             None => {
                 if let Some(deinit) = entry.deinit {
                     // SAFETY: 위와 같다
@@ -90,28 +97,39 @@ impl Module {
 
     /// 묶음의 첫 플러그인을 만든다. 메인 스레드에서 부른다
     pub fn create(&self) -> Result<Plugin, PluginError> {
-        let factory = self.0.factory.as_ptr();
+        let factory = self.opened.factory.as_ptr();
         // SAFETY: 묶음이 열려 있는 동안 표는 살아 있다
         let table = unsafe { *factory };
-        let (Some(describe), Some(create)) = (table.get_plugin_descriptor, table.create_plugin)
-        else {
+        let (Some(count), Some(describe), Some(create)) = (
+            table.get_plugin_count,
+            table.get_plugin_descriptor,
+            table.create_plugin,
+        ) else {
             return Err(PluginError::Broken);
         };
-        let side = HostSide::new();
+        let side = HostBox::new();
         // SAFETY: 메인 스레드다. 설명과 `side`는 플러그인보다 오래 산다
         let plugin = unsafe {
-            let about = describe(factory, 0).as_ref().ok_or(PluginError::Broken)?;
-            create(factory, side.as_ref().raw(), about.id)
+            let about = (count(factory) > 0).then(|| describe(factory, 0));
+            let about = about.and_then(|a| a.as_ref()).filter(|a| !a.id.is_null());
+            create(factory, side.raw(), about.ok_or(PluginError::Broken)?.id)
         };
         let plugin = NonNull::new(plugin.cast_mut()).ok_or(PluginError::Broken)?;
         // SAFETY: 방금 받은 것이다
-        let calls = Calls::of(unsafe { plugin.as_ref() }).ok_or(PluginError::Broken)?;
+        let table = unsafe { plugin.as_ref() };
+        let Some(calls) = Calls::of(table) else {
+            if let Some(destroy) = table.destroy {
+                // SAFETY: 받은 것을 쓰지 않고 바로 돌려준다
+                unsafe { destroy(plugin.as_ptr()) };
+            }
+            return Err(PluginError::Broken);
+        };
         let inner = Arc::new(Inner {
             plugin,
             calls,
             active: AtomicBool::new(false),
             side,
-            _module: self.clone(),
+            _opened: Arc::clone(&self.opened),
         });
         // SAFETY: 만든 뒤 처음 부른다. 실패해도 `Inner`가 없앤다
         if !unsafe { (calls.init)(inner.raw()) } {
@@ -173,8 +191,8 @@ pub(crate) struct Inner {
     plugin: NonNull<clap_plugin>,
     pub calls: Calls,
     pub active: AtomicBool,
-    side: Pin<Box<HostSide>>,
-    _module: Module,
+    pub side: HostBox,
+    _opened: Arc<Opened>,
 }
 
 // SAFETY: 어느 스레드에서 무엇을 부를지는 `Plugin`과 `Node`가 CLAP의 약속대로 지킨다

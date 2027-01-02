@@ -186,3 +186,41 @@ fn a_lent_sound_lives_as_long_as_it_is_used() {
     drop(node);
     assert_eq!(Arc::strong_count(&sound), 1);
 }
+
+fn param(id: u32, value: f64) -> NodeEvent {
+    let kind = EventKind::Param(value);
+    NodeEvent { at: 0, id, kind }
+}
+
+/// 쉬는 동안, 또는 노트와 함께 돌린 음량은 첫 샘플부터 걸린다. 블록 길이와 상관없다
+#[test]
+fn a_volume_turned_in_silence_does_not_slide_into_the_next_note() {
+    for frames in [64, 128, 480, MAX_BLOCK] {
+        for together in [false, true] {
+            let mut node = sampler(Some(vec![[1.0; 2]; 5000])).activate(RATE).unwrap();
+            block(&mut node, frames, &[on(0, 1, 60)]);
+            while block(&mut node, frames, &[])[frames - 1] != [0.0; 2] {}
+            let turn = param(VOLUME, -60.0);
+            let mut events = vec![turn, on(0, 2, 60)];
+            if !together {
+                block(&mut node, frames, &[turn]);
+                events.remove(0);
+            }
+            let first = block(&mut node, frames, &events)[0][0];
+            assert!((first - 0.001).abs() < 1e-6, "{frames} {together}: {first}");
+        }
+    }
+}
+
+/// 울리는 동안 돌리면 튀지 않게 미끄러진다
+#[test]
+fn a_volume_turned_while_sounding_slides() {
+    let mut node = sampler(Some(vec![[1.0; 2]; 50_000]))
+        .activate(RATE)
+        .unwrap();
+    let mut out = block(&mut node, 480, &[on(0, 1, 60)]);
+    out.extend(block(&mut node, 480, &[param(VOLUME, -60.0)]));
+    let steps = out.windows(2).map(|w| (w[1][0] - w[0][0]).abs());
+    assert!(steps.fold(0.0, f32::max) < 1.1 / 240.0);
+    assert!((out[959][0] - 0.001).abs() < 1e-6);
+}

@@ -45,13 +45,19 @@ pub struct Conductor {
     project: Project,
     /// 아직 보내지 않은 변화가 있다
     changed: bool,
+    /// 길을 아직 맞추지 않았다
+    rewire: bool,
     /// 마지막으로 보낸 것
     graph: Graph,
     sent: u64,
     /// 마지막으로 보낸 곡의 길이(샘플)
     end: u64,
+    /// 마지막으로 보낸 그림의 전체 지연
+    total: u32,
     /// 늦게 정한 값이 이긴다
     turn: u64,
+    /// 마지막으로 곡이 바뀐 차례. 곡에서 온 값은 묶음을 언제 만들든 이 차례다
+    heard: u64,
     /// 올린 소리와 올린 차례
     sounds: HashMap<AssetId, (u64, Arc<Sample>)>,
     /// 곡에서 빠졌지만 오디오가 아직 쓰고 있을 수 있는 소리. 마지막 하나가 여기 남을 때 해제한다
@@ -66,6 +72,8 @@ pub struct Conductor {
     meters: Arc<MeterBoard>,
     /// 큐에 자리가 없어 기다리는 값. 노브마다 마지막 것만 둔다
     waiting: HashMap<Knob, Dragged>,
+    /// 끌고 있는 악기의 노브. 그동안 악기를 새로 만들면 새 악기에도 알린다
+    held: HashMap<(ChannelId, u32), f64>,
 }
 
 /// 인서트에 꽂을 것과 그것이 늦추는 샘플 수
@@ -126,7 +134,12 @@ struct EdgeNode {
     from: From,
     to: InsertId,
     edge: Handle,
+    /// 열어 두라고 보냈다
     on: bool,
+    /// 열려 있어야 한다. `on`과 다르면 넘길 때를 기다리는 중이다
+    want: bool,
+    /// 마지막으로 보낸 늦추는 양
+    delay: Option<u32>,
     /// 줄이 늦출 수 있는 길이
     line: Option<u32>,
 }
@@ -220,10 +233,13 @@ impl Conductor {
             rate,
             project,
             changed: true,
+            rewire: true,
             graph: Graph::default(),
             sent: 0,
             end: 0,
+            total: 0,
             turn: 0,
+            heard: 0,
             sounds: HashMap::new(),
             bin: Vec::new(),
             make,
@@ -234,6 +250,7 @@ impl Conductor {
             retired,
             meters,
             waiting: HashMap::new(),
+            held: HashMap::new(),
         };
         // 게시판은 앞의 엔진이 쓰던 것일 수 있다
         conductor.meters.forget();
@@ -243,7 +260,9 @@ impl Conductor {
     /// 곡이 바뀌었다. 여러 번 불러도 마지막 것만 보낸다
     pub fn follow(&mut self, project: &Project) {
         self.project = project.clone();
-        self.changed = true;
+        (self.changed, self.rewire) = (true, true);
+        self.turn += 1;
+        self.heard = self.turn;
     }
 
     /// 곡에서 쓰는 소리를 올린다. [`at_rate`]로 미리 맞춰 둔 것을 주면 바로 끝난다
@@ -296,19 +315,25 @@ impl Conductor {
 
     /// 채널이 쓰는 악기의 노브를 끈다. 음량과 같은 길로 간다
     pub fn drag_param(&mut self, id: ChannelId, param: u32, value: f64) {
+        self.held.insert((id, param), value);
         let channel = self.graph.channels.get(&id);
         if let Some(node) = channel.and_then(|c| c.instrument.as_ref().map(|i| i.node)) {
-            self.turn += 1;
-            let set = SetParam {
-                node,
-                id: param,
-                value,
-                turn: self.turn,
-            };
-            self.waiting
-                .insert(Knob::Param(node, param), Dragged::Param(set));
+            self.turn_knob(node, param, value);
             self.flush_drags();
         }
+    }
+
+    fn turn_knob(&mut self, node: Handle, id: u32, value: f64) {
+        self.turn += 1;
+        let turn = self.turn;
+        let set = SetParam {
+            node,
+            id,
+            value,
+            turn,
+        };
+        self.waiting
+            .insert(Knob::Param(node, id), Dragged::Param(set));
     }
 
     fn drag(&mut self, strip: Handle, levels: Levels) {
@@ -340,9 +365,25 @@ impl Conductor {
 
     /// 들어간 소리가 마스터로 나올 때까지 늦는 샘플 수. 화면의 재생 위치는 이만큼 앞서 있다
     pub fn latency(&self) -> u32 {
-        let master = self.project.master();
-        let arrives = |order: Order| order.arrives.get(&master).copied();
-        self.order().and_then(arrives).unwrap_or(0) + self.latency_of(master)
+        self.total
+    }
+
+    /// 곡이 쓰는데 아직 올리지 않은 소리. 있으면 그 채널은 소리가 나지 않는다
+    pub fn missing_sounds(&self) -> impl Iterator<Item = AssetId> {
+        let used = self
+            .project
+            .channels()
+            .iter()
+            .filter_map(|(_, c)| match &c.source {
+                Source::Sample(s) => Some(s.asset),
+                _ => None,
+            });
+        used.filter(|id| !self.sounds.contains_key(id))
+    }
+
+    /// 보낸 것이 모두 적용되고 옮겨 가는 것까지 끝났다
+    pub(crate) fn is_still(&self) -> bool {
+        !self.is_busy() && self.meters.settled() >= self.sent
     }
 
     /// 한 블록에 너무 많아 버린 노트의 수
@@ -357,7 +398,10 @@ impl Conductor {
 
     /// 묶음을 아직 보내는 중이거나 옛것이 다 사라지지 않았다
     pub fn is_busy(&self) -> bool {
-        self.changed || self.graph.has_leftovers() || self.meters.applied() < self.sent
+        self.changed
+            || self.rewire
+            || self.graph.has_leftovers()
+            || self.meters.applied() < self.sent
     }
 
     /// 메인 스레드가 자주 부른다. 돌아온 것을 해제하고, 보낼 것이 있으면 보낸다
@@ -369,35 +413,41 @@ impl Conductor {
             return; // 앞의 것을 아직 받지 않았다
         }
         let settled = self.meters.settled() >= self.sent;
-        if !self.changed && !(settled && self.graph.has_leftovers()) {
+        if !self.changed && !(settled && (self.rewire || self.graph.has_leftovers())) {
             return;
         }
         let first = self.sent == 0;
         let mut parts = Parts::default();
         if settled {
             self.graph.sweep(&mut parts);
-            self.graph.let_out();
         }
-        // 닫는 중인 길이 새 길과 함께 고리를 이루면, 먼저 닫고 나서 다음 차례에 연다
+        // 노트, 클립, 소리, 음량은 바로 보낸다. 길은 앞에서 바꾼 것이 다 끝난 뒤에만 바꾼다. 옮겨 가는
+        // 도중에 또 옮기면 같은 소리가 서로 다른 길에서 겹친다
         let wanted = self.wanted();
-        let fits = self.order_with(&wanted);
-        let closing = |e: &EdgeNode| !e.on || wanted.contains(&(e.from, e.to));
-        if fits.is_none() && !settled && self.graph.edges.iter().all(closing) {
-            return; // 닫으라고 이미 보냈다. 다 닫힐 때까지 기다린다
+        let fits = settled.then(|| self.order_with(&wanted)).flatten();
+        let rewires = fits.is_some() && self.rewire;
+        if rewires {
+            self.grow_inserts(&mut parts);
         }
-        let order = match fits {
-            Some(order) if self.changed => {
-                self.grow(&wanted, &mut parts);
-                self.changed = false;
-                order
+        if std::mem::take(&mut self.changed) {
+            self.fit_sounds(&mut parts);
+        }
+        if rewires {
+            self.grow_edges(&wanted, &mut parts);
+            self.rewire = false;
+        }
+        let order = self.order().unwrap_or_else(|| self.order_anyway());
+        if settled {
+            self.graph.aim(&wanted);
+            let edges = &mut self.graph.edges;
+            if fits.is_none() {
+                // 지금 있는 길이 새 길과 함께 고리를 이룬다. 먼저 닫고 나서 다음 차례에 연다
+                edges.iter_mut().for_each(|e| e.on &= e.want);
+            } else if first || !self.is_moving(&order) {
+                let edges = &mut self.graph.edges;
+                edges.iter_mut().for_each(|e| e.on = e.want);
             }
-            _ => {
-                for e in &mut self.graph.edges {
-                    e.on &= wanted.contains(&(e.from, e.to));
-                }
-                self.order().unwrap_or_else(|| self.order_anyway())
-            }
-        };
+        }
         let batch = self.batch(parts, &order, first);
         self.sent = batch.no;
         let sent = self.batches.push(batch);
@@ -493,25 +543,20 @@ impl Conductor {
         }
     }
 
-    /// 그림을 곡에 맞춘다. 없어진 것은 바로 빼지 않고 닫기만 한다
-    fn grow(&mut self, wanted: &HashSet<(From, InsertId)>, parts: &mut Parts) {
+    /// 곡에 새로 생긴 인서트를 넣고, 없어진 것에 표시한다
+    fn grow_inserts(&mut self, parts: &mut Parts) {
         let project = self.project.clone();
         // 칸이 모자라도 마스터는 있어야 소리가 난다
         let mut inserts: Vec<_> = project.inserts().iter().collect();
         inserts.sort_by_key(|(id, _)| *id != project.master());
         for (id, i) in inserts {
-            let levels = Levels::new(i.gain, i.pan, i.muted);
-            if let Some(i) = self.graph.inserts.get_mut(&id) {
-                i.gone = false;
-                if i.levels != levels {
-                    parts.levels.push((i.strip, levels));
-                    i.levels = levels;
-                }
+            if self.graph.inserts.contains_key(&id) {
                 continue;
             }
             let Some(strip) = self.slots.strip() else {
                 continue;
             };
+            let levels = Levels::new(i.gain, i.pan, i.muted);
             parts.strips_in.push((strip, levels));
             parts.fresh.insert(From::Insert(id));
             let mut nodes = Vec::new();
@@ -534,7 +579,21 @@ impl Conductor {
         for (id, i) in &mut self.graph.inserts {
             i.gone = !project.inserts().contains(*id);
         }
+    }
 
+    /// 있는 것의 음량과 악기를 곡에 맞추고, 새 채널을 넣는다. 지운 채널은 악기만 내보낸다
+    fn fit_sounds(&mut self, parts: &mut Parts) {
+        let project = self.project.clone();
+        self.held
+            .retain(|(c, _), _| project.channels().contains(*c));
+        for (id, i) in project.inserts().iter() {
+            let levels = Levels::new(i.gain, i.pan, i.muted);
+            let now = self.graph.inserts.get_mut(&id);
+            if let Some(i) = now.filter(|i| i.levels != levels) {
+                parts.levels.push((i.strip, levels));
+                i.levels = levels;
+            }
+        }
         for (id, c) in project.channels().iter() {
             let levels = Levels::new(c.gain, c.pan, c.muted);
             let found = self.graph.channels.get_mut(&id).map(|c| {
@@ -567,13 +626,12 @@ impl Conductor {
                 c.leaving.extend(c.instrument.take().map(|i| i.node));
             }
         }
+    }
 
-        let mut missing = wanted.clone();
-        for e in &mut self.graph.edges {
-            e.on = missing.remove(&(e.from, e.to));
-        }
-        self.graph.let_out();
-        let mut missing: Vec<(From, InsertId)> = missing.into_iter().collect();
+    /// 곡이 바라는 길 가운데 없는 것을 넣는다. 여는 것은 나중이다
+    fn grow_edges(&mut self, wanted: &HashSet<(From, InsertId)>, parts: &mut Parts) {
+        let now: HashSet<_> = self.graph.edges.iter().map(|e| (e.from, e.to)).collect();
+        let mut missing: Vec<(From, InsertId)> = wanted.difference(&now).copied().collect();
         missing.sort_by_key(|(from, to)| (from.key(), *to));
         for (from, to) in missing {
             let Some(edge) = self.slots.edge() else {
@@ -584,7 +642,10 @@ impl Conductor {
                 from,
                 to,
                 edge,
-                on: true,
+                // 막 생긴 것에는 아직 소리가 없다. 여기서 나가는 길은 기다릴 것이 없다
+                on: parts.fresh.contains(&from),
+                want: true,
+                delay: None,
                 line: None,
             });
         }
@@ -611,13 +672,21 @@ impl Conductor {
             for k in &mut now.knobs {
                 let value = wanted(k.id, k.default);
                 if k.value != value {
+                    // 손을 떼고 적었거나 되돌렸다. 이제 곡의 값이 맞다
                     parts.params.push((now.node, k.id, value));
                     k.value = value;
+                    self.held.remove(&(id, k.id));
                 }
             }
             return;
         }
-        node.leaving.extend(node.instrument.take().map(|i| i.node));
+        let old = node.instrument.take();
+        for k in old.iter().flat_map(|i| &i.knobs) {
+            if k.value != wanted(k.id, k.default) {
+                self.held.remove(&(id, k.id));
+            }
+        }
+        node.leaving.extend(old.map(|i| i.node));
         let made = (self.make)(c, sound.map(|s| s.1), self.rate);
         if let Some(plugged) = made
             && let Some(handle) = self.slots.node()
@@ -633,6 +702,11 @@ impl Conductor {
                 knobs: knobs.collect(),
             });
             parts.nodes_in.push((handle, plugged));
+            let held = self.held.iter().filter(|((c, _), _)| *c == id);
+            let held: Vec<(u32, f64)> = held.map(|((_, k), v)| (*k, *v)).collect();
+            for (knob, value) in held {
+                self.turn_knob(handle, knob, value);
+            }
         }
     }
 
@@ -640,8 +714,7 @@ impl Conductor {
         let (edges_in, plans) = self.plan_edges(&parts, order, first);
         let snapshot = self.snapshot(order, plans);
         self.end = snapshot.end();
-        self.turn += 1;
-        let turn = self.turn;
+        let turn = self.heard;
         let set = |(strip, levels)| SetLevels {
             strip,
             levels,
@@ -675,6 +748,26 @@ impl Conductor {
         })
     }
 
+    /// 길마다 늦출 양. 그림의 길 차례다
+    fn delays(&self, order: &Order) -> Vec<u32> {
+        let arrives = |id: InsertId| order.arrives.get(&id).copied().unwrap_or(0);
+        let leaves = |from: From| match from {
+            From::Channel(_) => 0,
+            From::Insert(id) => arrives(id) + self.latency_of(id),
+        };
+        let edges = self.graph.edges.iter();
+        edges
+            .map(|e| arrives(e.to).saturating_sub(leaves(e.from)))
+            .collect()
+    }
+
+    /// 열려 있는 길의 늦추는 양이 바뀌어야 하는가. 그러면 그것부터 바꾸고, 길은 다음 차례에 넘긴다.
+    /// 길이가 맞기 전에 넘기면 그 차이만큼 비거나 두 번 들린다
+    fn is_moving(&self, order: &Order) -> bool {
+        let mut edges = self.graph.edges.iter().zip(self.delays(order));
+        edges.any(|(e, delay)| e.on && e.delay.is_some_and(|now| now != delay))
+    }
+
     /// 길마다 얼마나 늦출지 정하고, 줄이 모자라면 만든다
     fn plan_edges(
         &mut self,
@@ -683,31 +776,19 @@ impl Conductor {
         first: bool,
     ) -> (Vec<NewEdge>, HashMap<From, Vec<EdgePlan>>) {
         let place: HashMap<InsertId, u32> = (order.inserts.iter().copied()).zip(0..).collect();
+        let delays = self.delays(order);
         let arrives = |id: InsertId| order.arrives.get(&id).copied().unwrap_or(0);
-        let leaves = |from: From| match from {
-            From::Channel(_) => 0,
-            From::Insert(id) => arrives(id) + self.latency_of(id),
-        };
-        let delays: Vec<u32> = (self.graph.edges.iter())
-            .map(|e| arrives(e.to).saturating_sub(leaves(e.from)))
-            .collect();
-        // 지운 것에서 나가는 길은 안의 소리가 다 나온 뒤에 닫는다. 악기는 5ms 동안 사라지고, 이펙트는
-        // 늦추는 만큼 늦게 나온다
-        let lingers: Vec<u32> = (self.graph.edges.iter())
-            .map(|e| match e.from {
-                From::Insert(id) if self.graph.inserts.get(&id).is_some_and(|i| i.gone) => {
-                    self.latency_of(id)
-                }
-                From::Channel(id) if self.graph.channels.get(&id).is_some_and(|c| c.gone) => {
-                    fade_frames(self.rate)
-                }
-                _ => 0,
-            })
-            .collect();
+        let master = self.project.master();
+        self.total = arrives(master) + self.latency_of(master);
+        // 지운 채널의 악기는 5ms 동안 사라진다. 그 길은 다 사라진 뒤에 닫아야 두 번 줄지 않는다
+        let channels = &self.graph.channels;
+        let fades =
+            |from| matches!(from, From::Channel(id) if channels.get(&id).is_some_and(|c| c.gone));
 
         let mut edges_in = Vec::new();
         let mut plans: HashMap<From, Vec<EdgePlan>> = HashMap::new();
-        for ((e, delay), linger) in self.graph.edges.iter_mut().zip(delays).zip(lingers) {
+        for (e, delay) in self.graph.edges.iter_mut().zip(delays) {
+            e.delay = Some(delay);
             // 닫는 길은 늦추는 양을 바꾸지 않고 담긴 것만 내보낸다
             let fits = match e.line {
                 _ if !e.on => true,
@@ -732,7 +813,12 @@ impl Conductor {
                 to: *to,
                 on: e.on,
                 delay,
-                linger,
+                linger: if fades(e.from) {
+                    fade_frames(self.rate)
+                } else {
+                    0
+                },
+                rest: self.total.saturating_sub(arrives(e.to)),
             });
         }
         (edges_in, plans)
@@ -873,7 +959,7 @@ impl From {
 impl Graph {
     /// 닫아서 이제 빼도 되는 것이 있는가
     fn has_leftovers(&self) -> bool {
-        self.edges.iter().any(|e| !e.on)
+        self.edges.iter().any(|e| !e.on || !e.want)
             || self
                 .channels
                 .values()
@@ -881,32 +967,35 @@ impl Graph {
             || self.inserts.values().any(|i| i.gone)
     }
 
-    /// 지운 것에서 나가는 길은 안의 소리가 다 빠질 때까지 열어 둔다. 들어오는 길과 함께 닫으면
-    /// 두 번 줄어서 그 사이 소리가 꺼진다
-    fn let_out(&mut self) {
+    /// 어느 길이 열려 있어야 하는지 정한다.
+    ///
+    /// 지운 인서트에서 나가는 길은 들어오는 길이 있는 동안 열어 둔다. 함께 닫으면 두 번 줄어서 그 사이
+    /// 소리가 꺼진다.
+    fn aim(&mut self, wanted: &HashSet<(From, InsertId)>) {
         let fed: HashSet<InsertId> = self.edges.iter().map(|e| e.to).collect();
         for e in &mut self.edges {
-            if let From::Insert(id) = e.from {
-                e.on |= fed.contains(&id) && self.inserts.get(&id).is_some_and(|i| i.gone);
-            }
+            let passing = |id| fed.contains(&id) && self.inserts.get(&id).is_some_and(|i| i.gone);
+            // 지운 뒤에 새로 여는 길은 없다. 옛 길과 함께 열면 두 번 들린다
+            let keeps = e.on && e.from.insert().is_some_and(passing);
+            e.want = keeps || wanted.contains(&(e.from, e.to));
         }
     }
 
     /// 소리가 다 사라진 것을 뺀다
     fn sweep(&mut self, parts: &mut Parts) {
         self.edges.retain(|e| {
-            parts.edges_out.extend((!e.on).then_some(e.edge.slot));
-            e.on
+            let stays = e.on || e.want;
+            parts.edges_out.extend((!stays).then_some(e.edge.slot));
+            stays
         });
-        let ends = self
-            .edges
-            .iter()
-            .flat_map(|e| [Some(e.to), e.from.insert()]);
-        let used: HashSet<InsertId> = ends.flatten().collect();
-        self.channels.retain(|_, c| {
+        let ends = |e: &EdgeNode| [Some(e.to), e.from.insert()];
+        let used: HashSet<InsertId> = self.edges.iter().flat_map(ends).flatten().collect();
+        let from: HashSet<From> = self.edges.iter().map(|e| e.from).collect();
+        self.channels.retain(|id, c| {
             parts.nodes_out.extend(c.leaving.drain(..).map(|h| h.slot));
-            parts.strips_out.extend(c.gone.then_some(c.strip.slot));
-            !c.gone
+            let stays = !c.gone || from.contains(&From::Channel(*id));
+            parts.strips_out.extend((!stays).then_some(c.strip.slot));
+            stays
         });
         self.inserts.retain(|id, i| {
             let stays = !i.gone || used.contains(id);

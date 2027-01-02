@@ -17,5 +17,5 @@ pub use crate::core::{BlockRecord, BlockTime, ControlMsg, Drag, EngineCore, Stat
 pub use conductor::{Conductor, MakeInstrument, at_rate};
 pub use meter::MeterBoard;
 pub use node::{EventKind, MAX_BLOCK, MAX_EVENTS, NodeEvent, Plugged, RtProcessor};
-pub use render::Render;
+pub use render::{MissingSound, Render};
 pub use snapshot::PlayMode;

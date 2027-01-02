@@ -48,9 +48,11 @@ pub(crate) struct Edge {
     line: Option<Box<DelayLine>>,
     /// 지금 늦추는 양
     delay: u32,
+    /// 마지막으로 들은, 늦춰야 할 양
+    target: u32,
     /// 이 길이 생긴 뒤로 지나간 샘플 수
     written: u64,
-    /// 줄에 정말로 지나간 소리가 담긴 샘플 수. 줄을 막 꽂았으면 0이다
+    /// 줄에서 뒤로 이만큼까지는 읽어도 된다. 줄을 막 꽂았으면 0이다
     filled: u64,
     /// 문이 닫힌 뒤로 지나간 샘플 수. 이만큼은 줄에 무음만 있다
     silent: u64,
@@ -64,6 +66,8 @@ pub(crate) struct Work {
     pub delay: u32,
     /// 닫을 때, 보내는 쪽 안에 남은 소리가 다 나올 때까지 기다리는 샘플 수
     pub linger: u32,
+    /// 이 길이 닿는 곳에서 마스터를 나갈 때까지의 샘플 수
+    pub rest: u32,
     pub fade: u32,
 }
 
@@ -78,6 +82,7 @@ impl Default for Edge {
             tap: Ramp::new(1.0),
             line: None,
             delay: 0,
+            target: 0,
             written: 0,
             filled: NEVER,
             silent: NEVER,
@@ -123,7 +128,9 @@ impl Edge {
             let whole = |r: &Ramp| r.settled() == Some(1.0);
             self.delay == work.delay && whole(&self.gate) && whole(&self.tap)
         } else {
-            self.gate.settled() == Some(0.0) && self.silent >= self.delay.into()
+            // 다음 인서트들 안에 남은 소리까지 다 나와야 끝난 것이다. 그 전에 지연을 바꾸면 두 번 들린다
+            let inside = u64::from(self.delay) + u64::from(work.rest);
+            self.gate.settled() == Some(0.0) && self.silent >= inside
         }
     }
 
@@ -134,9 +141,7 @@ impl Edge {
             self.waited = 0;
             self.gate.set(1.0, work.fade);
         } else {
-            // 새 길의 소리가 도착할 때까지 이 길을 열어 둔다
-            let late = work.delay.saturating_sub(self.delay);
-            let wait = u64::from(work.linger) + u64::from(late);
+            let wait = u64::from(work.linger);
             if self.waited >= wait {
                 self.gate.set(0.0, work.fade);
             } else {
@@ -144,11 +149,19 @@ impl Edge {
             }
         }
         let want = u64::from(work.delay);
+        if self.target != work.delay {
+            // 이미 낸 소리를 다시 읽으면 안 된다. 그 사이 다른 길로 넘어간 소리면 두 번 들린다.
+            // 아직 내지 않은 것과 이제부터 들어오는 것만 쓴다
+            self.target = work.delay;
+            self.filled = self.filled.min(self.delay.into());
+        }
         if self.delay != work.delay && work.on {
             // 늦추는 양은 소리가 나오지 않는 동안에만 바꾼다. 섞으면 빗살 같은 소리가 난다
             if self.silent >= want.max(self.delay.into()) {
                 self.delay = work.delay;
             } else if self.filled < want {
+                // 이미 내리던 중이었으면 도로 올린다. 찰 때까지 비어 있으면 안 된다
+                self.tap.set(1.0, work.fade);
                 next = next.min(want - self.filled);
             } else if self.tap.settled() == Some(0.0) {
                 self.delay = work.delay;
@@ -206,6 +219,7 @@ mod tests {
         on: true,
         delay: 0,
         linger: 0,
+        rest: 0,
         fade: 10,
     };
 

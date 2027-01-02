@@ -3,6 +3,7 @@
 use crate::conductor::Conductor;
 use crate::core::{BlockTime, EngineCore, TransportCmd};
 use tunedora_base::Qpc;
+use tunedora_model::AssetId;
 
 /// 한 번에 만드는 길이
 const BLOCK: usize = 512;
@@ -29,19 +30,22 @@ pub struct Render {
 }
 
 impl Render {
-    /// 소리를 모두 올린 짝을 받는다
-    pub fn new(mut conductor: Conductor, mut core: EngineCore) -> Self {
+    /// 소리를 모두 올린 짝을 받는다. 빠진 소리가 있으면 조용히 비우지 않고 그것을 돌려준다
+    pub fn new(mut conductor: Conductor, mut core: EngineCore) -> Result<Self, MissingSound> {
+        if let Some(id) = conductor.missing_sounds().next() {
+            return Err(MissingSound(id));
+        }
         let mut block = vec![0.0; BLOCK * 2];
-        // 곡을 모두 받아들일 때까지 무음을 만들어 버린다
+        // 곡을 모두 받아들이고 음량과 지연이 자리를 잡을 때까지 무음을 만들어 버린다
         loop {
             conductor.tick();
-            if !conductor.is_busy() {
+            if conductor.is_still() {
                 break;
             }
             core.fill(&mut block, 2, NO_TIME);
         }
         conductor.transport(TransportCmd::Play);
-        Self {
+        Ok(Self {
             skip: conductor.latency().into(),
             song: conductor.song_frames(),
             conductor,
@@ -49,7 +53,7 @@ impl Render {
             made: 0,
             quiet: 0,
             block,
-        }
+        })
     }
 
     /// 곡의 길이(샘플). 남는 울림은 넣지 않았다. 얼마나 했는지 보일 때 쓴다
@@ -95,6 +99,10 @@ impl Render {
         }
     }
 }
+
+/// 곡이 쓰는 이 소리를 올리지 않았다
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct MissingSound(pub AssetId);
 
 const NO_TIME: BlockTime = BlockTime {
     start: Qpc(0),

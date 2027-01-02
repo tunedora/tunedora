@@ -453,6 +453,7 @@ dependencies = [
  "tunedora-platform",
  "tunedora-plugin-host",
  "tunedora-sampler",
+ "tunedora-sdk",
  "windows-core",
 ]
 

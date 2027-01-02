@@ -51,20 +51,19 @@ impl<P: Plugin> Audio<P> {
             return CLAP_PROCESS_ERROR;
         }
         // SAFETY: 부른 쪽이 약속했다
-        let Some([left, right]) = (unsafe { outputs(block, frames) }) else {
+        let Some(out) = (unsafe { outputs(block, frames) }) else {
             return CLAP_PROCESS_ERROR;
         };
-        if P::INFO.kind == Kind::Instrument || self.broken {
-            left.fill(0.0);
-            right.fill(0.0);
-        } else {
-            // SAFETY: 위와 같다
-            unsafe { take_input(block, [left, right]) };
-        }
+        let silent = P::INFO.kind == Kind::Instrument || self.broken;
+        // SAFETY: 위와 같다. 입력이 출력과 같은 자리일 수 있으므로 `&mut`을 만들기 전에 옮긴다
+        let [left, right] = unsafe {
+            take_input(block, silent, out, frames);
+            out.map(|p| slice::from_raw_parts_mut(p, frames))
+        };
         if self.broken {
             return CLAP_PROCESS_ERROR;
         }
-        let done = guard(false, || {
+        let done = guard(CLAP_PROCESS_ERROR, || {
             if instance.reload.swap(false, Ordering::Acquire) {
                 for (n, p) in P::PARAMS.iter().enumerate() {
                     self.processor.param(p.id, instance.value(n));
@@ -85,19 +84,18 @@ impl<P: Plugin> Audio<P> {
                 let (left, right) = (&mut left[from..], &mut right[from..]);
                 self.processor.render(left, right);
             }
-            true
+            if self.processor.is_silent() {
+                CLAP_PROCESS_SLEEP
+            } else {
+                CLAP_PROCESS_CONTINUE
+            }
         });
-        if !done {
+        if done == CLAP_PROCESS_ERROR {
             self.broken = true;
             left.fill(0.0);
             right.fill(0.0);
-            return CLAP_PROCESS_ERROR;
         }
-        if self.processor.is_silent() {
-            CLAP_PROCESS_SLEEP
-        } else {
-            CLAP_PROCESS_CONTINUE
-        }
+        done
     }
 
     fn take(&mut self, instance: &Instance<P>, event: Event) {
@@ -141,40 +139,35 @@ pub(crate) unsafe fn flush<P: Plugin>(instance: &Instance<P>, list: *const clap_
 /// # Safety
 ///
 /// `block`의 버퍼는 CLAP이 정한 모양이어야 한다.
-unsafe fn outputs<'a>(block: &clap_process, frames: usize) -> Option<[&'a mut [f32]; 2]> {
+unsafe fn outputs(block: &clap_process, frames: usize) -> Option<[*mut f32; 2]> {
     if block.audio_outputs_count == 0 {
         return None;
     }
     // SAFETY: 수가 0이 아니면 첫 칸이 있다
     let [left, right] = unsafe { channels(block.audio_outputs)? };
-    if left.addr().abs_diff(right.addr()) < frames * size_of::<f32>() || left == right {
-        return None;
-    }
-    // SAFETY: 채널마다 `frames`개가 있고, 서로 겹치지 않는 것을 보았다
-    Some(unsafe {
-        [
-            slice::from_raw_parts_mut(left, frames),
-            slice::from_raw_parts_mut(right, frames),
-        ]
-    })
+    let apart = left.addr().abs_diff(right.addr()) >= frames * size_of::<f32>();
+    (left != right && apart).then_some([left, right])
 }
 
-/// 이펙트의 입력을 출력 자리로 옮긴다. 같은 자리면 그대로 둔다
+/// 입력을 출력 자리로 옮긴다. 입력이 없거나 `silent`면 무음을 넣는다
 ///
 /// # Safety
 ///
-/// [`outputs`]와 같다.
-unsafe fn take_input(block: &clap_process, out: [&mut [f32]; 2]) {
+/// `block`의 버퍼는 CLAP이 정한 모양이고, `out`에는 `frames`개씩 쓸 수 있어야 한다.
+unsafe fn take_input(block: &clap_process, silent: bool, out: [*mut f32; 2], frames: usize) {
     let input = match block.audio_inputs_count {
         0 => None,
+        _ if silent => None,
         // SAFETY: 수가 0이 아니면 첫 칸이 있다
         _ => unsafe { channels(block.audio_inputs) },
     };
     for (n, out) in out.into_iter().enumerate() {
-        match input {
-            // SAFETY: 채널마다 `frames`개가 있다. 입력과 출력은 같은 자리일 수 있다
-            Some(input) => unsafe { ptr::copy(input[n], out.as_mut_ptr(), out.len()) },
-            None => out.fill(0.0),
+        // SAFETY: 채널마다 `frames`개가 있다. 같은 자리여도 된다
+        unsafe {
+            match input {
+                Some(input) => ptr::copy(input[n], out, frames),
+                None => ptr::write_bytes(out, 0, frames),
+            }
         }
     }
 }

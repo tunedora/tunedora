@@ -2,9 +2,8 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
-use std::marker::PhantomPinned;
-use std::pin::Pin;
-use std::ptr;
+use std::ops::Deref;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tunedora_abi::clap::ext::log::{
     CLAP_EXT_LOG, CLAP_LOG_ERROR, clap_host_log, clap_log_severity,
@@ -20,12 +19,16 @@ pub(crate) struct HostSide {
     main: usize,
     /// 메인에서 `on_main_thread`를 불러 달라고 했다
     pub callback: AtomicBool,
-    _pin: PhantomPinned,
+    /// 자고 있어도 다시 불러 달라고 했다
+    pub wake: AtomicBool,
 }
 
-impl HostSide {
-    pub fn new() -> Pin<Box<Self>> {
-        let mut side = Box::new(Self {
+/// `HostSide`의 주인. 플러그인이 가진 주소와 겹치지 않게 포인터로만 쥔다
+pub(crate) struct HostBox(NonNull<HostSide>);
+
+impl HostBox {
+    pub fn new() -> Self {
+        let side = Box::into_raw(Box::new(HostSide {
             raw: clap_host {
                 clap_version: CLAP_VERSION,
                 host_data: ptr::null_mut(),
@@ -35,21 +38,43 @@ impl HostSide {
                 version: c"0.0.0".as_ptr(),
                 get_extension: Some(get_extension),
                 request_restart: Some(ignore),
-                request_process: Some(ignore),
+                request_process: Some(request_process),
                 request_callback: Some(request_callback),
             },
             main: here(),
             callback: AtomicBool::new(false),
-            _pin: PhantomPinned,
-        });
-        side.raw.host_data = ptr::from_ref(&*side).cast_mut().cast();
-        Box::into_pin(side)
+            wake: AtomicBool::new(false),
+        }));
+        // SAFETY: 방금 만들었고 아직 아무도 모른다. `Box`가 준 포인터는 `NULL`이 아니다
+        unsafe {
+            (*side).raw.host_data = side.cast();
+            Self(NonNull::new_unchecked(side))
+        }
     }
 
-    pub fn raw(self: Pin<&Self>) -> *const clap_host {
-        &raw const self.get_ref().raw
+    pub fn raw(&self) -> *const clap_host {
+        // SAFETY: 살아 있는 구조체 안의 주소다. 읽지는 않는다
+        unsafe { &raw const (*self.0.as_ptr()).raw }
     }
+}
 
+impl Deref for HostBox {
+    type Target = HostSide;
+
+    fn deref(&self) -> &HostSide {
+        // SAFETY: 버릴 때까지 살아 있고, 만든 뒤로 바뀌는 칸은 원자 값뿐이다
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for HostBox {
+    fn drop(&mut self) {
+        // SAFETY: `new`에서 `Box`로 만들었고, 쓰던 플러그인은 먼저 없앴다
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+impl HostSide {
     pub fn is_main(&self) -> bool {
         here() == self.main && !AUDIO.get()
     }
@@ -76,14 +101,19 @@ pub(crate) fn as_audio<T>(f: impl FnOnce() -> T) -> T {
 
 /// # Safety
 ///
-/// `host`는 `HostSide::new`가 만든 것이고 아직 살아 있어야 한다.
+/// `host`는 `HostBox::new`가 만든 것이고 아직 살아 있어야 한다.
 unsafe fn side<'a>(host: *const clap_host) -> &'a HostSide {
     // SAFETY: 부른 쪽이 약속했다. 여러 스레드가 만지는 칸은 원자 값뿐이다
     unsafe { &*(*host).host_data.cast::<HostSide>() }
 }
 
-/// 다시 켜 달라는 것과 깨워 달라는 것. 내장은 부르지 않는다
+/// 다시 켜 달라는 것. 내장은 부르지 않는다
 unsafe extern "C" fn ignore(_host: *const clap_host) {}
+
+unsafe extern "C" fn request_process(host: *const clap_host) {
+    // SAFETY: 플러그인은 받은 것을 그대로 넘긴다
+    unsafe { side(host) }.wake.store(true, Ordering::Release);
+}
 
 unsafe extern "C" fn request_callback(host: *const clap_host) {
     // SAFETY: 플러그인은 받은 것을 그대로 넘긴다

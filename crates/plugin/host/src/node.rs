@@ -82,11 +82,12 @@ impl Node {
         let status = unsafe { (inner.calls.process)(inner.raw(), &raw const block) };
         self.steady += frames as i64;
         self.asleep = status == CLAP_PROCESS_SLEEP;
-        if status == CLAP_PROCESS_ERROR {
-            audio.fill([0.0; 2]);
-            return;
-        }
         let [left, right] = &self.output;
+        let sound = left[..frames].iter().chain(&right[..frames]);
+        if status == CLAP_PROCESS_ERROR || !sound.copied().all(f32::is_finite) {
+            // 숫자가 아닌 것이 하나라도 섞이면 뒤의 모든 소리가 망가진다
+            return audio.fill([0.0; 2]);
+        }
         for (a, (l, r)) in audio.iter_mut().zip(left.iter().zip(right.iter())) {
             *a = [*l, *r];
         }
@@ -95,7 +96,13 @@ impl Node {
 
 impl RtProcessor for Node {
     fn process(&mut self, audio: &mut [[f32; 2]], events: &[NodeEvent]) {
-        if self.asleep && events.is_empty() && audio.iter().all(|a| *a == [0.0; 2]) {
+        if audio.len() > MAX_FRAMES {
+            // 버퍼보다 길다. 엔진은 나눠서 부른다
+            debug_assert!(false, "블록이 너무 길다");
+            return audio.fill([0.0; 2]);
+        }
+        let quiet = events.is_empty() && audio.iter().all(|a| *a == [0.0; 2]);
+        if self.asleep && quiet && !self.inner.side.wake.swap(false, Ordering::AcqRel) {
             self.steady += audio.len() as i64;
             return;
         }

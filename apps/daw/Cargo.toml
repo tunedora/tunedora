@@ -33,5 +33,8 @@ tunedora-sampler.workspace = true
 windows-core = "0.101"
 tunedora-ai = { workspace = true, optional = true }
 
+[dev-dependencies]
+tunedora-sdk.workspace = true
+
 [lints]
 workspace = true

@@ -128,6 +128,122 @@ fn removing_a_late_bus_lets_its_sound_out() {
     }
 }
 
+/// 늦는 버스가 줄줄이 있을 때 길을 바꿔도 소리는 비거나 커지지 않는다. 전체 지연이 바뀔 때마다
+/// 5ms씩 내렸다 올리기만 한다
+#[test]
+fn late_buses_in_a_row_hand_over_without_holes() {
+    let buses = |ways: &[(u64, u64)]| {
+        let one = |(id, out): &(u64, u64)| format!(r#",{{"id":{id},"name":"B","out":{out}}}"#);
+        ways.iter().map(one).collect::<String>()
+    };
+    // 앞의 모양에서 뒤의 모양으로. 인서트마다의 길과 채널이 가는 곳이다
+    type Shape<'a> = (&'a [(u64, u64)], u64);
+    let moves: [(Shape, Shape); 6] = [
+        ((&[(2, 1), (3, 2)], 3), (&[(2, 1), (3, 1)], 3)),
+        ((&[(2, 1), (3, 1)], 3), (&[(2, 1), (3, 2)], 3)),
+        ((&[(2, 1), (3, 2)], 3), (&[], 1)), // 둘을 한꺼번에 지운다
+        ((&[], 1), (&[(2, 1), (3, 2)], 3)),
+        ((&[(4, 1)], 4), (&[(4, 1), (3, 1)], 3)), // 막 만든 늦는 버스로 옮긴다
+        ((&[(3, 1), (4, 1)], 3), (&[(4, 1)], 4)),
+    ];
+    for (two, three) in [(3000, 700), (700, 5000), (5000, 3000)] {
+        for (from, to) in moves {
+            let mut r = rig(&pads(&buses(from.0), from.1, 1, LONG));
+            for (id, latency) in [(2, two), (3, three)] {
+                r.conductor.put_effects(InsertId(id), vec![late(latency)]);
+            }
+            let mut r = playing(r);
+            r.conductor.follow(&pads(&buses(to.0), to.1, 1, LONG));
+            let out = r.run(60_000, 480);
+            let high = out.iter().fold(0.0f32, |a, s| a.max(*s));
+            let low = out.iter().filter(|s| **s < 0.499).count();
+            let what = format!("{two} {three} {from:?} {to:?}");
+            assert!(high < 0.5001 && low <= 482 * 2, "{what}: {high} {low}");
+            assert!(jump(&out) < SLOPE * 1.1 && out[59_999] == 0.5, "{what}");
+            assert!(!r.conductor.is_busy(), "{what}");
+        }
+    }
+}
+
+/// 늦는 버스들 사이를 쉬지 않고 옮겨 다녀도, 두 번 들리거나 튀지 않고 끝나면 제 소리로 돌아온다
+#[test]
+fn wandering_between_late_buses_never_doubles_the_sound() {
+    let bus = |id, out| format!(r#",{{"id":{id},"name":"B","out":{out}}}"#);
+    let shapes = [
+        (String::new(), 1),
+        (bus(2, 1), 2),
+        (bus(2, 1), 1),
+        (bus(2, 1) + &bus(3, 1), 3),
+        (bus(2, 1) + &bus(3, 2), 3),
+        (bus(2, 3) + &bus(3, 1), 2),
+        (bus(3, 4) + &bus(4, 1), 3),
+        (bus(4, 1), 4),
+    ];
+    let (mut high, mut step) = (0.0f32, 0.0f32);
+    for seed in 1..=60 {
+        let mut d = Dice(seed * 7919);
+        let block = [64, 480, 200][seed as usize % 3];
+        let mut r = rig(&pads("", 1, 1, LONG));
+        for id in 2..=4 {
+            let latency = [0, 50, 700, 3000][d.roll(4) as usize];
+            if latency > 0 {
+                r.conductor.put_effects(InsertId(id), vec![late(latency)]);
+            }
+        }
+        let mut r = playing(r);
+        let mut out = vec![0.5];
+        for _ in 0..40 {
+            let (ways, pad) = &shapes[d.roll(shapes.len() as u64) as usize];
+            r.conductor.follow(&pads(ways, *pad, 1, LONG));
+            out.extend(r.run(block * (1 + d.roll(20)) as usize, block));
+        }
+        out.extend(r.run(60_000, block));
+        assert_eq!(out.last(), Some(&0.5), "{seed}");
+        assert!(!r.conductor.is_busy(), "{seed}");
+        high = out.iter().fold(high, |a, s| a.max(*s));
+        step = step.max(jump(&out));
+    }
+    // 고리가 생겨 먼저 닫아야 하면 줄줄이 선 문 셋이 함께 닫힌다. 그래도 튀지는 않는다
+    assert!(high < 0.5001 && step < SLOPE * 3.1, "{high} {step}");
+}
+
+/// 지연이 바뀌는 5ms 사이에 더 크게 바뀌어도, 줄이 찰 때까지 비어 있지 않는다
+#[test]
+fn two_growing_delays_close_together_do_not_mute() {
+    let shape = |ways: &str| pads(ways, 1, if ways.is_empty() { 1 } else { 2 }, LONG);
+    let more = r#",{"id":2,"name":"A","out":3},{"id":3,"name":"B","out":1}"#;
+    for gap in [100, 200, 300, 400, 500] {
+        let mut r = rig(&shape(""));
+        r.conductor.put_effects(InsertId(2), vec![late(200)]);
+        r.conductor.put_effects(InsertId(3), vec![late(9000)]);
+        let mut r = playing(r);
+        let mut out = vec![];
+        for p in [shape(A), shape(more)] {
+            r.conductor.follow(&p);
+            out.extend(r.run(gap, 20));
+        }
+        out.extend(r.run(30_000, 480));
+        let low = out.iter().filter(|s| **s < 0.499).count();
+        assert!(low <= 482 * 2 && jump(&out) < SLOPE * 1.1, "{gap}: {low}");
+    }
+}
+
+/// 되풀이하는 구간의 끝에서 빠르기를 바꿔도 되풀이를 빠져나가지 않는다
+#[test]
+fn a_loop_holds_while_the_tempo_moves() {
+    let p = |bpm| song(bpm, "", "");
+    let songs: Vec<Project> = (0..23).map(|n| p(300.0 + f64::from(n) * 7.3)).collect();
+    let mut r = Rig::new(&songs[0], 44_100, samplers()).ready();
+    let end = Ticks(BEAT / 4 + 7);
+    r.transport(TransportCmd::Loop(Some((Ticks(0), end))));
+    r.transport(TransportCmd::Play);
+    for n in 0..40_000 {
+        r.conductor.follow(&songs[n % songs.len()]);
+        r.run(101, 101);
+        assert!(r.meters.position() <= end, "{n}");
+    }
+}
+
 /// 아주 짧은 곳을 되풀이하고 있어도 고친 것은 나간다
 #[test]
 fn edits_get_through_a_very_short_loop() {
@@ -634,6 +750,28 @@ fn whatever_sounds_is_in_the_song() {
     assert!(edits > 3000 && looked > 10_000, "{edits} {looked}");
 }
 
+/// 끝까지 트는 소리는 정지해도 남고, 한 번 더 정지하면 그친다
+#[test]
+fn stopping_twice_silences_everything() {
+    let notes = r#"[{"id":1,"at":0,"len":1000,"key":60,"vel":1.0}]"#;
+    let rest = format!(
+        r#","assets":[{}],"channels":[{{"id":10,"name":"c","out":1,
+        "source":{{"kind":"sample","asset":5}}}}],
+        "patterns":[{{"id":20,"name":"p","len":{BEAT},"parts":[{{"id":10,"notes":{notes}}}]}}]"#,
+        asset(5)
+    );
+    let mut r = Rig::new(&song(120.0, "", &rest), RATE, samplers());
+    r = r.with_sound(5, &steady(RATE, 400_000, 0.5)).ready();
+    r.transport(TransportCmd::Mode(PlayMode::Pattern(PatternId(20))));
+    r.transport(TransportCmd::Play);
+    r.run(4800, 480);
+    r.transport(TransportCmd::Stop);
+    assert_eq!(r.run(4800, 480)[4799], 0.5);
+    r.transport(TransportCmd::Stop);
+    let out = r.run(4800, 480);
+    assert!(jump(&out) < SLOPE * 1.1 && out[300..].iter().all(|s| *s == 0.0));
+}
+
 /// 받은 노브 값을 그대로 소리로 낸다
 struct Dial([f64; 2]);
 
@@ -681,8 +819,22 @@ fn a_plugin_knob_follows_the_hand_and_the_song() {
     r.conductor
         .add_sound(AssetId(6), std::sync::Arc::new(click(RATE)));
     assert_eq!(r.run(4800, 480)[4799], 0.75);
+    // 끄는 중에 소리가 바뀌어 악기를 새로 만들어도 그렇다
+    r.conductor
+        .add_sound(AssetId(5), std::sync::Arc::new(click(RATE)));
+    assert_eq!(r.run(4800, 480)[4799], 0.75);
     r.conductor.follow(&p(r#""0":0.75"#));
     assert_eq!(r.run(4800, 480)[4799], 0.75);
+    // 곡을 적자마자 다시 잡으면 나중에 정한 쪽이 이긴다
+    r.conductor.follow(&p(r#""0":0.6"#));
+    r.conductor.drag_param(knob, 0, 0.9);
+    assert_eq!(r.run(4800, 480)[4799], 0.9);
+    r.conductor.follow(&p(r#""0":0.9"#));
+    r.run(4800, 480);
+    r.conductor
+        .add_sound(AssetId(5), std::sync::Arc::new(click(RATE)));
+    r.conductor.follow(&p(r#""0":0.1"#));
+    assert_eq!(r.run(4800, 480)[4799], 0.1);
     // 되돌리면 기본값으로도 간다
     r.conductor.follow(&p(""));
     assert_eq!(r.run(4800, 480)[4799], 0.25);
