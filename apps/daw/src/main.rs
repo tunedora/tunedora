@@ -37,6 +37,7 @@ const MIDI_INPUT: u8 = 1;
 
 fn main() -> ExitCode {
     use_utf8();
+    now(); // 처음 한 번은 락을 잡는다. 오디오 스레드보다 먼저 부른다
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(Some(args)) => args,
         Ok(None) => {
@@ -85,15 +86,18 @@ fn tone() -> Sample {
 
 struct App<'a> {
     args: &'a Args,
-    _com: Com,
     watch: DefaultWatch,
     seen_defaults: u32,
     control: Producer<ControlMsg>,
     keyboard: Producer<MidiMsg>,
     midi: Option<MidiInput>,
+    /// 열 때 이름이 같던 미디 입력의 수. 줄면 어느 것이 뽑혔는지 알 수 없다
+    midi_twins: usize,
     midi_lost: u32,
     meters: Arc<MeterBoard>,
     engine: Engine,
+    /// 위의 COM 객체가 모두 사라진 뒤에 닫아야 한다
+    _com: Com,
 }
 
 /// 엔진은 늘 한 곳에만 있다. 오디오 스레드가 들고 있거나 메인이 들고 있다
@@ -127,24 +131,26 @@ impl<'a> App<'a> {
         });
         Ok(Self {
             args,
-            _com: com,
             watch,
             seen_defaults: 0,
             control,
             keyboard,
             midi: None,
+            midi_twins: 0,
             midi_lost: 0,
             meters,
             engine: Engine::Resting(Box::new(core)),
+            _com: com,
         })
     }
 
     fn run(mut self, console: Option<Console>) -> ExitCode {
+        // 장치를 못 열어도 큐에 남아 있다가, 다시 열면 튼다
+        let _ = self.control.push(ControlMsg::Transport(TransportCmd::Play));
         self.start();
         if matches!(self.engine, Engine::Resting(_)) && console.is_none() {
             return ExitCode::FAILURE;
         }
-        self.send(ControlMsg::Transport(TransportCmd::Play));
         if console.is_some() {
             println!("{}", text::KEYS);
         }
@@ -188,15 +194,19 @@ impl<'a> App<'a> {
                 _ => {}
             }
         }
+        // 키를 받을 사람이 없는데 장치를 잃었으면 부탁받은 시간을 채우지 못한 것이다
+        let whole = console.is_some() || matches!(self.engine, Engine::Running(_));
         drop(console);
         clear_line();
         let lost = self.midi.as_ref().map_or(0, MidiInput::lost);
-        match self.stop() {
-            Some(core) => {
-                report::print(&core, &self.meters, settled, lost);
-                ExitCode::SUCCESS
-            }
-            None => ExitCode::FAILURE,
+        let Some(core) = self.stop() else {
+            return ExitCode::FAILURE;
+        };
+        report::print(&core, &self.meters, settled, lost);
+        if whole {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         }
     }
 
@@ -242,16 +252,17 @@ impl<'a> App<'a> {
         if names.is_empty() {
             say(text::MIDI_NONE);
         }
-        for (n, name) in (0..).zip(names) {
+        for (n, name) in (0..).zip(&names) {
             let (tx, rx) = ring(1024);
             core.set_input(MIDI_INPUT.into(), rx);
             match MidiInput::open(n, tx) {
                 Ok(input) => {
-                    say(&text::fill(text::MIDI_OPEN, &[("name", &name)]));
+                    say(&text::fill(text::MIDI_OPEN, &[("name", name)]));
+                    self.midi_twins = count(&names, name);
                     self.midi = Some(input);
                     return;
                 }
-                Err(_) => say(&text::fill(text::MIDI_BUSY, &[("name", &name)])),
+                Err(_) => say(&text::fill(text::MIDI_BUSY, &[("name", name)])),
             }
         }
     }
@@ -266,6 +277,10 @@ impl<'a> App<'a> {
     }
 
     fn act(&mut self, action: Action, at: Qpc) {
+        // 장치가 없으면 들을 엔진도 없다. 쌓아 두었다가 나중에 한꺼번에 하면 안 된다
+        if !matches!(self.engine, Engine::Running(_)) && !matches!(action, Action::Restart) {
+            return;
+        }
         match action {
             Action::Note(bytes) => {
                 // 큐가 찰 만큼 글쇠를 빨리 칠 수는 없다. 차면 그 글쇠만 안 들린다
@@ -286,6 +301,9 @@ impl<'a> App<'a> {
 
     /// 정지와 패닉을 잃으면 안 된다. 큐가 차 있으면 오디오가 비울 때까지 조금 기다린다
     fn send(&mut self, mut msg: ControlMsg) {
+        if !matches!(self.engine, Engine::Running(_)) {
+            return; // 엔진이 쉬는 동안에는 끌 노트도 없다
+        }
         for _ in 0..100 {
             match self.control.push(msg) {
                 Ok(()) => return,
@@ -314,11 +332,13 @@ impl<'a> App<'a> {
         }
         if self.watch.changes() != self.seen_defaults {
             self.seen_defaults = self.watch.changes();
-            say(text::DEFAULT_CHANGED);
+            if matches!(self.engine, Engine::Running(_)) {
+                say(text::DEFAULT_CHANGED);
+            }
         }
         let Some(input) = &self.midi else { return };
         // 뽑혀도 드라이버는 알려 주지 않아서 이름이 남아 있는지 본다
-        if !midi::names().contains(&input.name) {
+        if count(&midi::names(), &input.name) < self.midi_twins {
             say(&text::fill(text::MIDI_GONE, &[("name", &input.name)]));
             self.midi = None;
             self.send(ControlMsg::InputGone(MIDI_INPUT));
@@ -335,6 +355,10 @@ impl<'a> App<'a> {
             let _ = stdout().flush();
         }
     }
+}
+
+fn count(names: &[String], name: &str) -> usize {
+    names.iter().filter(|n| *n == name).count()
 }
 
 fn clear_line() {

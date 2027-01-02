@@ -3,9 +3,9 @@
 use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Console::{
-    CONSOLE_MODE, FOCUS_EVENT, GetConsoleMode, GetStdHandle, INPUT_RECORD, KEY_EVENT,
-    LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, STD_INPUT_HANDLE, SetConsoleMode,
-    SetConsoleOutputCP,
+    CONSOLE_MODE, ENABLE_EXTENDED_FLAGS, FOCUS_EVENT, GetConsoleMode, GetStdHandle, INPUT_RECORD,
+    KEY_EVENT, LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, STD_INPUT_HANDLE,
+    SetConsoleMode, SetConsoleOutputCP,
 };
 use windows::Win32::System::Threading::WaitForSingleObject;
 
@@ -45,7 +45,8 @@ impl Console {
             let input = GetStdHandle(STD_INPUT_HANDLE).ok()?;
             GetConsoleMode(input, &mut before).ok()?;
             // 줄 단위로 모으거나 화면에 되비추지 않게 한다
-            SetConsoleMode(input, CONSOLE_MODE(0)).ok()?;
+            // 마우스로 글자를 고르는 동안 출력이 막혀 메인이 서는 것도 함께 끈다
+            SetConsoleMode(input, ENABLE_EXTENDED_FLAGS).ok()?;
             Some(Self { input, before })
         }
     }

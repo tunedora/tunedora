@@ -54,7 +54,7 @@ pub fn print(core: &EngineCore, m: &MeterBoard, settled: Option<u32>, midi_lost:
     });
     println!("{:<18}{:>10}{after}", "Underruns", m.underruns());
     println!("{:<18}{:>10}", "Late blocks", s.late_blocks);
-    println!("{:<18}{:>10}", "Notes left", m.notes());
+    println!("{:<18}{:>10}", "Notes left", s.held);
     println!("{:<18}{:>10}", "Notes dropped", m.dropped() + midi_lost);
     if cfg!(feature = "rt-check") {
         println!("{:<18}{:>10}", "Allocations", violations());
