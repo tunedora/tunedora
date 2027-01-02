@@ -6,5 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+tunedora-base.workspace = true
+symphonia = { version = "0.6", default-features = false, features = [
+    "flac",
+    "opt-simd",
+    "pcm",
+    "wav",
+] }
+
 [lints]
 workspace = true
