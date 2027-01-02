@@ -146,6 +146,6 @@ impl Ui<'_> {
             ink,
         );
         self.centered(k.name, name, theme::SMALL, theme::G7);
-        self.centered(&(k.show)(value), text, theme::SMALL, theme::G9);
+        self.centered(&(k.show)(value), text, theme::VALUE, theme::G9);
     }
 }

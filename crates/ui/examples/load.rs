@@ -84,7 +84,7 @@ fn main() {
         _ => None,
     };
     let wave: Vec<f32> = (0..120).map(|n| (n as f32 * 0.3).sin().abs()).collect();
-    let (mut fonts, mut kit) = (Fonts::new().expect("글꼴"), Kit::default());
+    let (mut fonts, mut kit) = (Fonts::new(&theme::TYPEFACE).expect("글꼴"), Kit::default());
     let mut scene = Scene::new(theme::G1);
     let names = [
         "노트 5,000개를 민다",
