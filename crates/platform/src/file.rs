@@ -10,7 +10,7 @@ use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Storage::FileSystem::{
-    MOVE_FILE_FLAGS, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
+    FILE_FLAG_DELETE_ON_CLOSE, MOVE_FILE_FLAGS, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
 };
 use windows::core::PCWSTR;
 
@@ -22,12 +22,15 @@ const STALE: Duration = Duration::from_secs(60 * 60);
 /// `path`의 내용을 `bytes`로 바꾼다. 앞의 것은 `backup`으로 옮긴다.
 ///
 /// 같은 폴더의 임시 파일에 다 쓰고 디스크에 내려간 뒤에야 바꾼다. 바꾸는 도중에 꺼지면 `path`가 없고
-/// `backup`만 있을 수 있다. 그래서 읽을 때는 [`read`]를 쓴다. 한 곡을 둘이 함께 저장하지 않게 하는
-/// 것은 부르는 쪽의 일이다.
+/// `backup`만 있을 수 있다. 그래서 읽을 때는 [`read`]를 쓴다.
+///
+/// 둘이 함께 저장하면 하나씩 차례로 한다. 나중에 저장한 것이 남으므로, 한 곡을 둘이 함께 열지 않게
+/// 하는 것은 부르는 쪽의 일이다.
 pub fn replace(path: &Path, backup: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
         return Err(io::ErrorKind::PermissionDenied.into()); // 기다려도 풀리지 않는다
     }
+    let _turn = patiently(|| take_turn(path))?;
     let (temp, mut file) = Temp::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -66,7 +69,7 @@ fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match work() {
             Err(e) if is_busy(&e) && began.elapsed() < PATIENCE => {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(10));
             }
             result => return result,
         }
@@ -182,6 +185,22 @@ fn is_unsupported(e: &io::Error) -> bool {
         e.raw_os_error(),
         Some(INVALID_FUNCTION | NOT_SUPPORTED | INVALID_PARAMETER)
     )
+}
+
+/// `곡.tune.lock`을 만들어 잡는다. 놓으면 저절로 지워지고, 프로세스가 죽어도 Windows가 지운다
+fn take_turn(path: &Path) -> io::Result<File> {
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    let mut name = OsString::from(path.file_name().unwrap_or_default());
+    name.push(".lock");
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .access_mode(GENERIC_WRITE | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(path.with_file_name(name))
 }
 
 /// 쓰는 동안만 있는 파일. 일이 잘못되면 지운다. 바꿔 끼웠으면 이미 없다
