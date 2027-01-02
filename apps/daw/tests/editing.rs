@@ -337,6 +337,11 @@ fn nothing_sticks_clicks_or_allocates_while_everything_changes() {
         let mut sides = [vec![0.0f32; 2], vec![0.0f32; 2]];
         let mut paused = false;
         for step in 0..600 {
+            // 거의 늘 틀어 둔다. 재생하며 고치는 것을 보는 시험이다
+            if paused && d.roll(4) == 0 {
+                paused = false;
+                s.conductor.transport(TransportCmd::Play);
+            }
             if d.roll(3) == 0 {
                 match d.roll(13) {
                     0 | 1 => drop(s.executor.undo(&user)),
@@ -360,9 +365,8 @@ fn nothing_sticks_clicks_or_allocates_while_everything_changes() {
                     }
                     6 if d.roll(4) == 0 => s.conductor.send(ControlMsg::Panic),
                     7 => {
-                        paused = !paused;
-                        let (on, off) = (TransportCmd::Play, TransportCmd::Pause);
-                        s.conductor.transport(if paused { off } else { on });
+                        paused = true;
+                        s.conductor.transport(TransportCmd::Pause);
                     }
                     _ => {
                         let commands = any_edit(&mut d, s.executor.project());

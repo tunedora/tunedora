@@ -168,6 +168,8 @@ struct Strip {
 #[derive(Default)]
 struct Transport {
     playing: bool,
+    /// 일시정지했다. 이때의 정지는 멈춘 채 다시 누른 것이 아니다
+    paused: bool,
     mode: PlayMode,
     /// 멈추면 돌아올 자리
     cue: Ticks,
@@ -273,6 +275,7 @@ impl EngineCore {
         let tick = old.snapshot.clock.first_tick(t.position).max(t.played);
         self.transport = Transport {
             playing: t.playing,
+            paused: t.paused,
             mode: t.mode,
             cue: t.cue,
             position: self.snapshot.clock.sample_at(tick),
@@ -371,16 +374,17 @@ impl EngineCore {
             let t = &mut self.transport;
             let clock = self.snapshot.clock;
             match msg {
-                ControlMsg::Transport(TransportCmd::Play) => t.playing = true,
+                ControlMsg::Transport(TransportCmd::Play) => (t.playing, t.paused) = (true, false),
                 ControlMsg::Transport(TransportCmd::Stop) => {
                     // 멈춘 채 다시 누르면 남아 울리던 것도 그친다
-                    panic |= !t.playing;
-                    t.playing = false;
+                    panic |= !t.playing && !t.paused;
+                    (t.playing, t.paused) = (false, false);
                     t.position = clock.sample_at(t.cue.0);
                     jumped = true;
                 }
                 ControlMsg::Transport(TransportCmd::Pause) => {
                     paused |= t.playing;
+                    t.paused |= t.playing;
                     t.playing = false;
                 }
                 ControlMsg::Transport(TransportCmd::Seek(to)) => {

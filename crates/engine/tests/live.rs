@@ -131,9 +131,12 @@ fn stop_keeps_held_keys_and_panic_does_not() {
     h.send(0.0, ON);
     h.turn();
     assert_eq!(h.notes(), 2);
-    h.rig.transport(TransportCmd::Stop);
-    assert!(h.turn().iter().all(|s| *s != 0.0));
-    assert_eq!(h.notes(), 1);
+    // 일시정지한 다음의 정지는 처음 누른 것이라 건반을 끄지 않는다
+    for cmd in [TransportCmd::Pause, TransportCmd::Stop] {
+        h.rig.transport(cmd);
+        assert!(h.turn().iter().all(|s| *s != 0.0));
+        assert_eq!(h.notes(), 1);
+    }
     h.rig.send(ControlMsg::Panic);
     assert!(h.silent_after_fade());
     assert_eq!(h.notes(), 0);

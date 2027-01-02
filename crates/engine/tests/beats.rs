@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{BEAT, Log, PATTERN, Played, Rig, click, four_on_the_floor, samplers, song};
-use tunedora_base::{Tempo, Ticks};
+use common::{BEAT, Log, PATTERN, Played, Rig, asset, click, four_on_the_floor, samplers, song};
+use tunedora_base::{Sample, Tempo, Ticks};
 use tunedora_engine::TransportCmd;
 use tunedora_engine::beat::{BeatClock, Swing};
 use tunedora_model::{ClipSource, Project};
@@ -220,4 +220,68 @@ fn pausing_goes_on_from_the_same_sample() {
     r.transport(TransportCmd::Stop);
     r.run(480, 480);
     assert_eq!(r.meters.position(), Ticks::beats(1));
+}
+
+/// 긴 노트 가운데에서 일시정지하면 그 자리에서 끄고, 이어 틀어도 다시 켜지 않는다
+#[test]
+fn pausing_ends_the_note_that_is_sounding() {
+    let notes = format!(
+        r#"[{{"id":1,"at":0,"len":{},"key":60,"vel":1.0}},
+        {{"id":2,"at":{},"len":1000,"key":62,"vel":1.0}}]"#,
+        BEAT * 3,
+        BEAT * 3
+    );
+    let rest = format!(
+        r#","channels":[{{"id":10,"name":"c","out":1,"source":{{"kind":"sample","asset":5}}}}],
+        "assets":[{}],"patterns":[{{"id":20,"name":"p","len":{},"parts":[{{"id":10,"notes":{notes}}}]}}]"#,
+        asset(5),
+        BEAT * 4
+    );
+    let log = Log::default();
+    let mut r = Rig::new(&song(120.0, "", &rest), 48_000, log.instruments()).ready();
+    let before = log.now();
+    r.transport(TransportCmd::Mode(PATTERN));
+    r.transport(TransportCmd::Play);
+    r.run(24_000, 480);
+    r.transport(TransportCmd::Pause);
+    r.run(9_600, 480);
+    assert_eq!(log.played(before), [(0, Some(24_000), 60)]);
+    r.transport(TransportCmd::Play);
+    r.run(48_480, 480);
+    // 멈춘 9,600샘플만큼만 늦다
+    let played = log.played(before);
+    assert_eq!(
+        played.iter().map(|p| (p.0, p.2)).collect::<Vec<_>>(),
+        [(0, 60), (81_600, 62)]
+    );
+}
+
+/// 줄에 바로 놓은 소리는 멈춘 샘플에서 이어진다
+#[test]
+fn pausing_goes_on_in_the_middle_of_a_sound() {
+    let rest = format!(
+        r#","assets":[{}],
+        "channels":[{{"id":10,"name":"c","out":1,"source":{{"kind":"sample","asset":5}}}}],
+        "lanes":[{{"id":30,"name":"l"}}],
+        "clips":[{{"id":40,"lane":30,"at":0,"source":{{"kind":"audio","channel":10,"from":0}}}}]"#,
+        asset(5)
+    );
+    // 값이 곧 자리다
+    let frames = (0..96_000).map(|n| [n as f32 / 96_000.0; 2]).collect();
+    let sound = Sample {
+        rate: 48_000,
+        frames,
+    };
+    let mut r = Rig::new(&song(120.0, "", &rest), 48_000, samplers());
+    r = r.with_sound(5, &sound).ready();
+    r.transport(TransportCmd::Play);
+    r.run(24_000, 480);
+    r.transport(TransportCmd::Pause);
+    assert!(r.run(4_800, 480)[480..].iter().all(|s| *s == 0.0));
+    r.transport(TransportCmd::Play);
+    let out = r.run(4_800, 480);
+    for n in [480, 1_000, 4_799] {
+        let want = (24_000 + n) as f32 / 96_000.0;
+        assert!((out[n] - want).abs() < 1e-4, "{n}: {} {want}", out[n]);
+    }
 }
