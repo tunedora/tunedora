@@ -101,17 +101,18 @@ impl Voices {
     /// 있던 소리에 더한다
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let Some(sound) = &self.sound else { return };
-        let (sinc, frames) = (&self.sinc, sound.frames());
+        let (sinc, frames) = (self.sinc, sound.frames());
         let (ratio, semitones) = (self.ratio, self.semitones);
         self.list.retain_mut(|v| {
             let key = f64::from(v.note.key - ROOT);
             let speed = ratio * ((key + semitones) / 12.0).exp2();
+            let reader = sinc.at_speed(speed);
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {
                 if v.at >= frames.len() as f64 || v.level.settled() == Some(0.0) {
                     return false;
                 }
                 let gain = v.gain * v.level.advance();
-                let [a, b] = sinc.read(frames, v.at, speed);
+                let [a, b] = reader.read(frames, v.at);
                 *l += a * gain;
                 *r += b * gain;
                 v.at += speed;

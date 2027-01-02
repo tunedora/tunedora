@@ -17,6 +17,9 @@ fn bessel(x: f64) -> f64 {
     for n in 1..40 {
         term *= (x / 2.0 / f64::from(n)).powi(2);
         sum += term;
+        if term < sum * 1e-12 {
+            break;
+        }
     }
     sum
 }
