@@ -1,7 +1,7 @@
 use crate::table::Cost;
 use crate::{AssetId, ChannelId, ClipId, InsertId, LaneId, NoteList, Ordered, PatternId, Table};
 use std::sync::Arc;
-use tunedora_base::{Tempo, Ticks};
+use tunedora_base::{Flicks, Tempo, Ticks};
 
 /// 곡 하나. 복제는 `Arc` 몇 개를 세는 것이 전부다.
 ///
@@ -107,10 +107,10 @@ pub struct PatternClip {
 pub struct AudioClip {
     /// 그 채널의 샘플을 튼다
     pub channel: ChannelId,
-    /// 샘플의 어디부터 어디 앞까지인가. 단위는 원본의 샘플 수다
-    pub from: u64,
+    /// 샘플의 어디부터 어디 앞까지인가. 샘플보다 길면 그만큼은 소리가 없다
+    pub from: Flicks,
     /// 없으면 끝까지다. 길이가 다른 샘플로 바꿔 끼워도 끝까지 튼다
-    pub to: Option<u64>,
+    pub to: Option<Flicks>,
     /// 채널의 음량에 더 곱한다
     pub gain: f32,
 }

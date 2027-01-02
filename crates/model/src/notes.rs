@@ -1,5 +1,5 @@
 use crate::NoteId;
-use crate::table::Cost;
+use crate::table::{Cost, differing};
 use std::sync::Arc;
 use tunedora_base::Ticks;
 
@@ -54,7 +54,8 @@ impl Default for NoteList {
 
 impl PartialEq for NoteList {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.chunks, &other.chunks) || self.iter().eq(other.iter())
+        let (a, b) = differing(&self.chunks, &other.chunks);
+        (a.iter().flat_map(|c| c.iter())).eq(b.iter().flat_map(|c| c.iter()))
     }
 }
 
@@ -120,9 +121,9 @@ impl NoteList {
                 .filter(|n| out.binary_search(&n.place()).is_err());
             let mut notes: Vec<Note> = kept.chain(new).copied().collect();
             notes.sort_by_key(Note::place);
-            split(&mut chunks, &notes);
+            add_chunks(&mut chunks, notes);
         }
-        split(&mut chunks, add); // 비어 있던 목록
+        add_chunks(&mut chunks, add.to_vec()); // 비어 있던 목록
         self.chunks = chunks.into();
         Ok(())
     }
@@ -135,13 +136,18 @@ fn take_while<'a, T>(from: &mut &'a [T], fits: impl Fn(&T) -> bool) -> &'a [T] {
     head
 }
 
-fn split(into: &mut Vec<Chunk>, notes: &[Note]) {
-    // 넘칠 때 반만 채워 두면 다음에 끼워 넣을 때 다시 나누지 않아도 된다
-    let size = if notes.len() <= CHUNK {
-        CHUNK
-    } else {
-        CHUNK / 2
-    };
+/// 새로 만든 덩어리를 붙인다. 앞 덩어리와 합쳐도 작으면 합치고, 넘치면 고르게 나눈다
+fn add_chunks(into: &mut Vec<Chunk>, mut notes: Vec<Note>) {
+    if let Some(last) = into.pop_if(|last| last.len() + notes.len() <= CHUNK / 2) {
+        notes.splice(..0, last.iter().copied());
+    }
+    if notes.len() <= CHUNK {
+        into.extend((!notes.is_empty()).then(|| notes.into()));
+        return;
+    }
+    // 가득 채우지 않아야 다음에 끼워 넣을 때 바로 또 나누지 않는다
+    let pieces = notes.len().div_ceil(CHUNK * 3 / 4);
+    let size = notes.len().div_ceil(pieces);
     into.extend(notes.chunks(size).map(Arc::from));
 }
 
@@ -211,6 +217,25 @@ mod tests {
         let from = Ticks(1500);
         let later = map.values().filter(|n| n.at >= from);
         assert!(list.starting(from).eq(later) && list.len() == map.len());
+    }
+
+    #[test]
+    fn chunks_do_not_crumble() {
+        let mut list = NoteList::default();
+        for n in 0..5000 {
+            list.edit(&[], &[note(n, 100_000 - n)]).unwrap(); // 늘 맨 앞에 넣는다
+        }
+        assert!(
+            list.chunks.len() <= 5000 / (CHUNK / 2) + 2,
+            "{}",
+            list.chunks.len()
+        );
+        let all: Vec<NoteRef> = list.iter().map(Note::place).collect();
+        for r in all.iter().filter(|r| r.id.0 % 50 != 0) {
+            list.edit(&[*r], &[]).unwrap();
+        }
+        assert_eq!(list.len(), 100);
+        assert!(list.chunks.len() <= 3, "{}", list.chunks.len());
     }
 
     #[test]

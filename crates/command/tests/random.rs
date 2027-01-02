@@ -4,7 +4,7 @@ mod common;
 
 use common::{A, B, asset, executor, note, run, user};
 use std::collections::HashSet;
-use tunedora_base::Ticks;
+use tunedora_base::{Flicks, Ticks};
 use tunedora_command::{
     ChannelSet, ClipSet, Command, Executor, InsertSet, NewSource, PatternSet, Ref,
 };
@@ -116,8 +116,8 @@ fn any_command(d: &mut Dice, p: &Project) -> Command {
             } else {
                 NewSource::Audio {
                     channel,
-                    from: d.roll(100),
-                    to: Some(d.roll(1000)),
+                    from: Flicks(d.roll(100)),
+                    to: Some(Flicks(d.roll(1000))),
                     gain: 1.0,
                 }
             },
@@ -181,7 +181,7 @@ fn check(p: &Project) {
 
 #[test]
 fn anything_goes_and_undo_is_exact() {
-    let (mut worked, mut refused) = (0, 0);
+    let (mut worked, mut idle, mut refused) = (0, 0, 0);
     for seed in 1..=60 {
         let mut d = Dice(seed * 7919);
         let mut e: Executor = executor();
@@ -191,9 +191,13 @@ fn anything_goes_and_undo_is_exact() {
             let commands = (0..=d.roll(2)).map(|_| any_command(&mut d, &before));
             let commands = commands.collect();
             match run(&mut e, commands) {
-                Ok(done) => {
+                Ok(done) if done.rev == before.rev() => {
+                    idle += 1;
+                    assert!(*e.project() == before);
+                }
+                Ok(_) => {
                     worked += 1;
-                    assert!(done.rev > before.rev());
+                    assert!(e.project().rev() > before.rev() && *e.project() != before);
                     past.push(e.project().clone());
                 }
                 Err(_) => {
@@ -216,7 +220,8 @@ fn anything_goes_and_undo_is_exact() {
         assert_eq!(e.redo(user()), None);
     }
     // 시험이 한쪽으로 쏠리지 않았는지
-    assert!(worked > 3000 && refused > 500, "{worked} {refused}");
+    let counts = (worked, idle, refused);
+    assert!(worked > 3000 && idle > 50 && refused > 500, "{counts:?}");
 }
 
 #[test]

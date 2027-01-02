@@ -1,12 +1,12 @@
 mod common;
 
 use common::{A, B, C, D, asset, executor, note, run, user};
-use tunedora_base::Ticks;
+use tunedora_base::{Flicks, TICKS_PER_BEAT, Ticks};
 use tunedora_command::{
     ChannelSet, ClipSet, Command, Executor, Fault, InsertSet, NewSource, PatternSet, Ref, TempId,
 };
 use tunedora_model::{
-    AssetId, ChannelId, ClipId, ClipSource, Id, InsertId, LaneId, NoteRef, PatternId, Source,
+    Asset, AssetId, ChannelId, ClipId, ClipSource, Id, InsertId, LaneId, NoteRef, PatternId, Source,
 };
 
 fn insert(e: &mut Executor, name: &str) -> InsertId {
@@ -54,7 +54,7 @@ fn drop_a_kick(e: &mut Executor) -> (ChannelId, LaneId, ClipId) {
                 at: Ticks::beats(4),
                 source: NewSource::Audio {
                     channel: Ref::New(B),
-                    from: 0,
+                    from: Flicks::ZERO,
                     to: None,
                     gain: 1.0,
                 },
@@ -96,7 +96,7 @@ fn swapping_the_sample_changes_every_placed_clip() {
         at: Ticks::beats(8 + u64::from(n)),
         source: NewSource::Audio {
             channel: kick.into(),
-            from: 0,
+            from: Flicks::ZERO,
             to: None,
             gain: 1.0,
         },
@@ -319,7 +319,8 @@ fn wrong_requests_say_what_is_wrong() {
     };
     let (from, len) = (Ticks(0), Ticks(1));
     assert_eq!(fault(set(ClipSet::Span { from, len })), Fault::WrongClip);
-    for (from, to) in [(5, Some(5)), (9, Some(2))] {
+    for (from, to) in [(5, 5), (9, 2)] {
+        let (from, to) = (Flicks(from), Some(Flicks(to)));
         let got = fault(set(ClipSet::Trim { from, to }));
         assert!(matches!(got, Fault::OutOfRange { .. }), "{got:?}");
     }
@@ -341,11 +342,124 @@ fn wrong_requests_say_what_is_wrong() {
             at: Ticks(0),
             source: NewSource::Audio {
                 channel: Ref::New(A),
-                from: 0,
+                from: Flicks::ZERO,
                 to: None,
                 gain: 1.0,
             },
         },
     ];
     assert_eq!(run(&mut e, empty).unwrap_err().fault, Fault::NoSample);
+}
+
+#[test]
+fn a_change_that_changes_nothing_keeps_the_redo() {
+    let mut e = executor();
+    let (kick, _, _) = drop_a_kick(&mut e);
+    run(&mut e, vec![Command::SetTempo(128.0)]).unwrap();
+    e.undo(user());
+    let rev = e.project().rev();
+    let back = Command::SetChannel {
+        id: kick.into(),
+        set: ChannelSet::Gain(1.0),
+    };
+    assert_eq!(run(&mut e, vec![back]).unwrap().rev, rev);
+    run(&mut e, vec![]).unwrap();
+    assert_eq!((e.undo_labels().count(), e.redo_labels().count()), (1, 1));
+}
+
+#[test]
+fn the_same_sound_is_kept_once() {
+    let mut e = executor();
+    let mut add = |name| {
+        let (temp, asset) = (A, asset(name));
+        let done = run(&mut e, vec![Command::AddAsset { temp, asset }]).unwrap();
+        (done.id::<AssetId>(A), e.project().assets().len())
+    };
+    let first = add("kick");
+    assert_eq!((first.1, add("clap").1), (1, 2));
+    assert_eq!(add("kick").1, 2);
+    // 한 묶음에서 다시 넣으면 있던 번호를 준다
+    let again = vec![
+        Command::AddAsset {
+            temp: A,
+            asset: asset("kick"),
+        },
+        Command::SetTempo(99.0),
+    ];
+    assert_eq!(run(&mut e, again).unwrap().id(A), first.0);
+}
+
+#[test]
+fn broken_sounds_and_endless_loops_are_refused() {
+    let mut e = executor();
+    let good = asset("kick");
+    for bad in [
+        Asset {
+            rate: 0,
+            ..good.clone()
+        },
+        Asset {
+            channels: 0,
+            ..good.clone()
+        },
+        Asset {
+            frames: 0,
+            ..good.clone()
+        },
+        Asset {
+            frames: u64::MAX,
+            ..good.clone()
+        },
+        Asset {
+            name: "a".repeat(201).into(),
+            ..good.clone()
+        },
+        Asset {
+            path: "".into(),
+            ..good.clone()
+        },
+    ] {
+        let add = Command::AddAsset {
+            temp: A,
+            asset: bad,
+        };
+        let fault = run(&mut e, vec![add]).unwrap_err().fault;
+        assert!(matches!(fault, Fault::OutOfRange { .. }), "{fault:?}");
+    }
+    let tiny = Command::AddPattern {
+        temp: A,
+        name: "Tiny".into(),
+        len: Ticks(TICKS_PER_BEAT / 32 - 1),
+        at: None,
+    };
+    assert!(run(&mut e, vec![tiny]).is_err());
+}
+
+#[test]
+fn new_notes_come_back_with_their_ids() {
+    let mut e = executor();
+    let commands = vec![
+        Command::AddChannel {
+            temp: A,
+            name: "Hat".into(),
+            at: None,
+        },
+        Command::AddPattern {
+            temp: B,
+            name: "Beat".into(),
+            len: Ticks::beats(4),
+            at: None,
+        },
+        Command::EditNotes {
+            pattern: Ref::New(B),
+            channel: Ref::New(A),
+            remove: vec![],
+            add: vec![note(None, 500, 60), note(None, 100, 61)],
+        },
+    ];
+    let done = run(&mut e, commands).unwrap();
+    let pattern = e.project().patterns().get(done.id(B).unwrap()).unwrap();
+    let notes = &pattern.parts.get(done.id(A).unwrap()).unwrap().notes;
+    let (late, early) = (done.notes[0], done.notes[1]);
+    assert!(notes.iter().map(|n| n.id).eq([early, late]));
 }

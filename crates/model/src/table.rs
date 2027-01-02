@@ -28,13 +28,28 @@ impl<K, V> Default for Table<K, V> {
     }
 }
 
+/// 앞뒤에서 함께 쓰는 덩어리를 뺀 나머지. 덩어리를 나눈 자리는 서로 달라도 된다
+pub(crate) fn differing<'a, T: ?Sized>(
+    mut a: &'a [Arc<T>],
+    mut b: &'a [Arc<T>],
+) -> (&'a [Arc<T>], &'a [Arc<T>]) {
+    while let ([x, rest_a @ ..], [y, rest_b @ ..]) = (a, b)
+        && Arc::ptr_eq(x, y)
+    {
+        (a, b) = (rest_a, rest_b);
+    }
+    while let ([rest_a @ .., x], [rest_b @ .., y]) = (a, b)
+        && Arc::ptr_eq(x, y)
+    {
+        (a, b) = (rest_a, rest_b);
+    }
+    (a, b)
+}
+
 impl<K: PartialEq, V: PartialEq> PartialEq for Table<K, V> {
     fn eq(&self, other: &Self) -> bool {
-        // 청크를 나눈 자리는 달라도 된다. 함께 쓰는 청크는 들여다보지 않는다
-        Arc::ptr_eq(&self.chunks, &other.chunks)
-            || (self.chunks.len() == other.chunks.len()
-                && (self.chunks.iter().zip(&*other.chunks)).all(|(a, b)| Arc::ptr_eq(a, b)))
-            || self.pairs().eq(other.pairs())
+        let (a, b) = differing(&self.chunks, &other.chunks);
+        (a.iter().flat_map(|c| c.iter())).eq(b.iter().flat_map(|c| c.iter()))
     }
 }
 
@@ -148,7 +163,10 @@ impl<K: Copy + Ord, V: Clone> Table<K, V> {
 
 /// 이것만 붙잡고 있는 메모리의 크기. undo를 얼마나 보관할지 정하는 데 쓴다
 pub trait Cost {
-    /// `self`에는 있고 `other`에는 없는 청크의 바이트 수. 어림한 값이다
+    /// `self`에는 있고 `other`에는 없는 청크의 바이트 수. 어림한 값이다.
+    ///
+    /// 같은 번호끼리만 견주므로, 복사한 것을 지우면 원본이 아직 쥐고 있는 것까지 센다. 많게는 틀려도
+    /// 적게는 틀리지 않는다.
     fn beyond(&self, other: Option<&Self>) -> usize;
 }
 

@@ -30,7 +30,7 @@ pub fn asset(name: &str) -> Asset {
     Asset {
         name: name.into(),
         path: format!("C:/samples/{name}.wav").into(),
-        hash: [0; 32],
+        hash: std::array::from_fn(|n| *name.as_bytes().get(n).unwrap_or(&0)),
         frames: 20_000,
         rate: 44_100,
         channels: 2,

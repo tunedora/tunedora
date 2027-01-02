@@ -2,7 +2,7 @@ use crate::apply::Apply;
 use crate::{CommandError, TempId, Transaction, UserToken};
 use std::collections::{HashMap, VecDeque};
 use tunedora_model::edit::restore;
-use tunedora_model::{Cost, Id, Project};
+use tunedora_model::{Cost, Id, NoteId, Project};
 
 /// 되돌리기를 이만큼까지 보관한다 `[측정]`
 const MAX_STEPS: usize = 500;
@@ -28,6 +28,8 @@ struct Step {
 #[derive(Debug)]
 pub struct Done {
     pub rev: u64,
+    /// 새로 넣은 노트의 번호. 넣은 차례대로다
+    pub notes: Vec<NoteId>,
     made: HashMap<TempId, (&'static str, u64)>,
 }
 
@@ -53,7 +55,9 @@ impl Executor {
         &self.project
     }
 
-    /// 묶음을 모두 적용한다. 하나라도 안 되면 곡은 그대로다
+    /// 묶음을 모두 적용한다. 하나라도 안 되면 곡은 그대로다.
+    ///
+    /// 바뀐 것이 없으면 되돌릴 일로 남기지 않는다.
     pub fn commit(&mut self, _: &UserToken, t: Transaction) -> Result<Done, CommandError> {
         let mut apply = Apply::new(&self.project);
         for (command, c) in t.commands.into_iter().enumerate() {
@@ -62,11 +66,20 @@ impl Executor {
                 .map_err(|fault| CommandError { command, fault })?;
         }
         let after = apply.draft.finish();
+        if after == self.project {
+            // 제자리에 놓은 노브 때문에 되돌린 것을 잃으면 안 된다
+            return Ok(Done {
+                rev: self.project.rev(),
+                notes: Vec::new(),
+                made: HashMap::new(),
+            });
+        }
         let before = std::mem::replace(&mut self.project, after);
         self.redo.clear();
         self.remember(t.label, before);
         Ok(Done {
             rev: self.project.rev(),
+            notes: apply.notes,
             made: apply.made,
         })
     }

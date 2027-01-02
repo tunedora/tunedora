@@ -1,4 +1,4 @@
-use tunedora_base::Ticks;
+use tunedora_base::{Flicks, Ticks};
 use tunedora_model::{
     Asset, AssetId, ChannelId, ClipId, Color, InsertId, LaneId, NoteId, NoteRef, PatternId,
     Signature,
@@ -164,7 +164,7 @@ pub enum PatternSet {
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct NewNote {
-    /// 같은 묶음에서 뺀 노트의 번호. 없으면 새 노트다
+    /// 같은 명령에서 뺀 노트의 번호. 없으면 새 노트다
     pub id: Option<NoteId>,
     pub at: Ticks,
     pub len: Ticks,
@@ -190,8 +190,8 @@ pub enum NewSource {
     /// 채널의 샘플을 줄에 바로 놓는다
     Audio {
         channel: Ref<ChannelId>,
-        from: u64,
-        to: Option<u64>,
+        from: Flicks,
+        to: Option<Flicks>,
         gain: f32,
     },
 }
@@ -208,8 +208,8 @@ pub enum ClipSet {
     },
     /// 소리 클립의 시작과 끝
     Trim {
-        from: u64,
-        to: Option<u64>,
+        from: Flicks,
+        to: Option<Flicks>,
     },
     Gain(f32),
 }

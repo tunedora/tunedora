@@ -4,15 +4,20 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tunedora_base::{Tempo, Ticks};
+use tunedora_base::{FLICKS_PER_SECOND, Flicks, TICKS_PER_BEAT, Tempo, Ticks};
 use tunedora_model::edit::Draft;
 use tunedora_model::{
-    AssetId, AudioClip, Channel, ChannelId, Clip, ClipId, ClipSource, Id, Insert, InsertId, Lane,
-    LaneId, Note, NoteId, NoteRef, Pattern, PatternClip, PatternId, Project, Signature, Source,
+    Asset, AssetId, AudioClip, Channel, ChannelId, Clip, ClipId, ClipSource, Id, Insert, InsertId,
+    Lane, LaneId, Note, NoteId, NoteRef, Pattern, PatternClip, PatternId, Project, Signature,
+    Source,
 };
 
 /// 곡의 끝. 여기까지면 어떤 계산도 넘치지 않는다. 124 BPM으로 석 달쯤이다
 const LAST: u64 = 1 << 39;
+/// 가장 긴 소리. 나흘쯤이다
+const LAST_SECOND: u64 = 1 << 18;
+/// 가장 짧은 패턴. 한 박의 32분의 1. 더 짧으면 되풀이하는 수가 끝없이 는다
+const SHORTEST_PATTERN: u64 = TICKS_PER_BEAT / 32;
 /// +12dB
 const MAX_GAIN: f32 = 4.0;
 const MAX_NAME: usize = 200;
@@ -22,6 +27,8 @@ pub(crate) struct Apply {
     pub draft: Draft,
     /// 임시 이름이 가리키는 실제 번호와 그 종류
     pub made: HashMap<TempId, (&'static str, u64)>,
+    /// 새로 넣은 노트의 번호. 넣은 차례대로다
+    pub notes: Vec<NoteId>,
 }
 
 type Result<T = ()> = std::result::Result<T, Fault>;
@@ -31,14 +38,23 @@ impl Apply {
         Self {
             draft: Draft::new(project),
             made: HashMap::new(),
+            notes: Vec::new(),
         }
     }
 
     pub fn run(&mut self, command: Command) -> Result {
         match command {
             Command::AddAsset { temp, asset } => {
-                let id: AssetId = self.make(temp)?;
-                self.draft.assets().set(id, asset);
+                check_asset(&asset)?;
+                let assets = self.draft.project().assets();
+                // 같은 소리를 다시 넣으면 있던 것을 쓴다
+                let same = assets.iter().find(|(_, a)| a.hash == asset.hash);
+                if let Some((id, _)) = same.map(|(id, a)| (*id, a)) {
+                    self.name(temp, id)?;
+                } else {
+                    let id: AssetId = self.make(temp)?;
+                    self.draft.assets().set(id, asset);
+                }
             }
 
             Command::AddChannel { temp, name, at } => {
@@ -84,7 +100,7 @@ impl Apply {
                 let pattern = Pattern {
                     name: checked_name(name)?,
                     color: None,
-                    len: length("pattern length", len)?,
+                    len: pattern_length(len)?,
                     parts: Default::default(),
                 };
                 let id: PatternId = self.make(temp)?;
@@ -113,7 +129,7 @@ impl Apply {
                         self.draft.patterns().change(id, |p| p.color = color);
                     }
                     PatternSet::Len(len) => {
-                        let len = length("pattern length", len)?;
+                        let len = pattern_length(len)?;
                         self.draft.patterns().change(id, |p| p.len = len);
                     }
                 }
@@ -284,7 +300,11 @@ impl Apply {
             let id = match n.id {
                 Some(id) if free.remove(&id) => id,
                 Some(id) => return Err(Fault::NoteIdInUse(id.get())),
-                None => self.draft.new_id(),
+                None => {
+                    let id = self.draft.new_id();
+                    self.notes.push(id);
+                    id
+                }
             };
             range("key", f64::from(n.key), 0.0, 127.0)?;
             notes.push(Note {
@@ -426,12 +446,16 @@ impl Apply {
 
     /// 새 번호를 하나 만들어 임시 이름에 묶는다
     fn make<K: Id>(&mut self, temp: TempId) -> Result<K> {
-        if self.made.contains_key(&temp) {
-            return Err(Fault::TempUsedTwice(temp));
-        }
         let id: K = self.draft.new_id();
-        self.made.insert(temp, (K::KIND, id.get()));
+        self.name(temp, id)?;
         Ok(id)
+    }
+
+    fn name<K: Id>(&mut self, temp: TempId, id: K) -> Result {
+        match self.made.insert(temp, (K::KIND, id.get())) {
+            None => Ok(()),
+            Some(_) => Err(Fault::TempUsedTwice(temp)),
+        }
     }
 
     fn find<K: Id>(&self, r: Ref<K>, there: impl Fn(&Project, K) -> bool) -> Result<K> {
@@ -506,12 +530,26 @@ fn length(what: &'static str, t: Ticks) -> Result<Ticks> {
     range(what, t.0 as f64, 1.0, LAST as f64).map(|()| t)
 }
 
+fn pattern_length(t: Ticks) -> Result<Ticks> {
+    let (shortest, last) = (SHORTEST_PATTERN as f64, LAST as f64);
+    range("pattern length", t.0 as f64, shortest, last).map(|()| t)
+}
+
+fn check_asset(a: &Asset) -> Result {
+    let length = |s: &str| s.chars().count() as f64;
+    range("name length", length(&a.name), 0.0, MAX_NAME as f64)?;
+    range("path length", length(&a.path), 1.0, 32_767.0)?;
+    range("sample rate", f64::from(a.rate), 1_000.0, 1_000_000.0)?;
+    range("channels", f64::from(a.channels), 1.0, 64.0)?;
+    range("sample length", a.frames as f64, 1.0, LAST as f64)
+}
+
 /// 비어 있거나 뒤집힌 조각은 없다
-fn cut(from: u64, to: Option<u64>) -> Result {
-    let last = LAST as f64;
-    range("clip start", from as f64, 0.0, last)?;
+fn cut(from: Flicks, to: Option<Flicks>) -> Result {
+    let last = (LAST_SECOND * FLICKS_PER_SECOND) as f64;
+    range("clip start", from.0 as f64, 0.0, last)?;
     match to {
-        Some(to) => range("clip end", to as f64, from as f64 + 1.0, last),
+        Some(to) => range("clip end", to.0 as f64, from.0 as f64 + 1.0, last),
         None => Ok(()),
     }
 }
