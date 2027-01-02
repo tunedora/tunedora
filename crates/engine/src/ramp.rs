@@ -39,6 +39,11 @@ impl Ramp {
         self.now
     }
 
+    /// 다 갈 때까지 남은 샘플 수
+    pub fn left(&self) -> u32 {
+        self.left
+    }
+
     /// 다 갔으면 그 값
     pub fn settled(&self) -> Option<f32> {
         (self.left == 0).then_some(self.now)

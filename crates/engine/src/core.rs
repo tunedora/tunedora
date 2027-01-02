@@ -22,8 +22,10 @@ const MAX_STARTS: usize = 4096;
 const MAX_NODE_STARTS: usize = 512;
 /// 한 블록에 읽는 미디 메시지의 수
 const MAX_LIVE: usize = 1024;
-/// 한 블록에 곡의 자리가 뛸 수 있는 횟수. 가장 짧은 패턴을 되풀이해도 넘지 않는다
-const MAX_CUTS: usize = 64;
+/// 되풀이할 수 있는 가장 짧은 구간(샘플). 이보다 짧으면 한 블록의 일이 끝없이 늘어난다
+const MIN_LOOP: u64 = MAX_BLOCK as u64;
+/// 한 블록에 곡의 자리가 뛸 수 있는 횟수. `MIN_LOOP`를 되풀이해도 넘지 않는다
+const MAX_CUTS: usize = 8;
 
 /// 메인이 오디오에 바로 보내는 것
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -157,6 +159,8 @@ struct Transport {
     /// 멈추면 돌아올 자리
     cue: Ticks,
     position: u64,
+    /// 이보다 앞선 틱의 노트는 이미 울렸다. 빠르기를 바꾸면 두 틱이 한 샘플에 놓일 수 있다
+    played: u64,
     around: Option<(Ticks, Ticks)>,
 }
 
@@ -247,6 +251,21 @@ impl EngineCore {
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// 앞의 엔진이 틀던 자리에서 이어 간다. 장치를 바꿔 엔진을 새로 만들었을 때, 오디오 스레드에
+    /// 넘기기 전에 부른다
+    pub fn resume(&mut self, old: &Self) {
+        let t = &old.transport;
+        let tick = old.snapshot.clock.first_tick(t.position).max(t.played);
+        self.transport = Transport {
+            playing: t.playing,
+            mode: t.mode,
+            cue: t.cue,
+            position: self.snapshot.clock.sample_at(tick),
+            played: tick,
+            around: t.around,
+        };
     }
 
     /// 장치 루프가 끝났다. 더 만들 블록이 없으니 울리던 것을 모두 거둔다.
@@ -383,6 +402,7 @@ impl EngineCore {
             }
         }
         if jumped {
+            self.transport.played = 0;
             self.cut(0);
         }
         if panic {
@@ -391,12 +411,16 @@ impl EngineCore {
     }
 
     fn panic(&mut self) {
-        for c in &self.snapshot.channels {
-            for handle in c.node.iter().chain(&c.leaving) {
-                if let Some(node) = node_mut(&mut self.nodes, *handle) {
-                    node.notes.clear();
-                    node.resetting = true;
-                }
+        let plan = &self.snapshot;
+        let instruments = plan
+            .channels
+            .iter()
+            .flat_map(|c| c.node.iter().chain(&c.leaving));
+        let effects = plan.inserts.iter().flat_map(|i| &i.nodes);
+        for handle in instruments.chain(effects) {
+            if let Some(node) = node_mut(&mut self.nodes, *handle) {
+                node.notes.clear();
+                node.resetting = true;
             }
         }
         self.voices.release_all(0);
@@ -455,7 +479,8 @@ impl EngineCore {
         let t = &mut self.transport;
         if old.clock != new.clock {
             // 빠르기가 바뀌어도 곡의 같은 자리다
-            t.position = new.clock.sample_at(old.clock.first_tick(t.position));
+            let tick = old.clock.first_tick(t.position).max(t.played);
+            (t.position, t.played) = (new.clock.sample_at(tick), tick);
         }
         let moved = |n: u32| {
             let id = old.channels.get(n as usize)?.id;
@@ -513,8 +538,17 @@ impl EngineCore {
     fn timeline(&mut self, frames: u32) {
         let mut at = 0;
         while at < frames {
+            let around = self.around();
+            if let (PlayMode::Pattern(_), Some((_, to))) = (self.transport.mode, around)
+                && self.transport.position >= to
+            {
+                // 틀고 있던 패턴을 줄였다
+                self.transport.position %= to;
+                self.transport.played = 0;
+                self.cut(at);
+            }
             let position = self.transport.position;
-            let around = self.around().filter(|(_, to)| position < *to);
+            let around = around.filter(|(_, to)| position < *to);
             let room = around.map_or(u64::MAX, |(_, to)| to - position);
             let length = u64::from(frames - at).min(room);
             self.gather(position, length, at);
@@ -523,7 +557,7 @@ impl EngineCore {
             if let Some((from, to)) = around
                 && self.transport.position == to
             {
-                self.transport.position = from;
+                (self.transport.position, self.transport.played) = (from, 0);
                 if at < frames {
                     self.cut(at);
                 } else {
@@ -536,19 +570,27 @@ impl EngineCore {
     /// 되풀이할 구간. 샘플이다
     fn around(&self) -> Option<(u64, u64)> {
         let clock = &self.snapshot.clock;
-        let (from, to) = match self.transport.mode {
-            PlayMode::Song => self.transport.around.map(|(a, b)| (a.0, b.0))?,
-            PlayMode::Pattern(id) => (0, self.snapshot.pattern(id)?.len),
-        };
-        let (from, to) = (clock.sample_at(from), clock.sample_at(to));
-        (from < to).then_some((from, to))
+        match self.transport.mode {
+            PlayMode::Song => {
+                let (from, to) = self.transport.around?;
+                let (from, to) = (clock.sample_at(from.0), clock.sample_at(to.0));
+                Some((from, to.max(from + MIN_LOOP)))
+            }
+            PlayMode::Pattern(id) => {
+                // 아주 짧은 패턴은 여러 번을 한 번으로 친다
+                let len = self.snapshot.pattern(id)?.len;
+                let least = clock.first_tick(MIN_LOOP);
+                Some((0, clock.sample_at(len * least.div_ceil(len))))
+            }
+        }
     }
 
     /// 곡의 `[position, position + length)`에 있는 것을 블록의 `offset`부터 놓는다
     fn gather(&mut self, position: u64, length: u64, offset: u32) {
         let (snapshot, to) = (&self.snapshot, position + length);
         let (starts, meters) = (&mut self.starts, &self.meters);
-        snapshot.starts(self.transport.mode, position, to, |start| {
+        let least = self.transport.played;
+        snapshot.starts(self.transport.mode, (position, to), least, |start| {
             if starts.len() == MAX_STARTS {
                 meters.dropped.fetch_add(1, Relaxed);
                 return;
@@ -618,10 +660,7 @@ impl EngineCore {
                     o[0] += s[0] * level;
                     o[1] += s[1] * level;
                 }
-                if node.resetting && node.level.settled() == Some(0.0) {
-                    node.processor.reset();
-                    node.resetting = false;
-                }
+                node.reset_when_quiet();
                 settled &= current || node.level.settled() == Some(0.0);
             }
             self.voices.render(n as u32, out);
@@ -629,14 +668,21 @@ impl EngineCore {
             settled &= send(&mut self.edges, &c.outs, out, buffers, 0, self.fade);
         }
 
-        settled &= self.voices.is_settled();
-
         for (n, i) in inserts.iter().enumerate() {
             let (before, after) = buffers.split_at_mut((n + 1) * MAX_BLOCK);
             let out = &mut before[n * MAX_BLOCK..][..frames];
             for handle in &i.nodes {
                 if let Some(node) = node_mut(&mut self.nodes, *handle) {
                     node.processor.process(out, &[]);
+                    let level = if node.resetting { 0.0 } else { 1.0 };
+                    node.level.set(level, self.fade);
+                    if node.level.settled() != Some(1.0) {
+                        for o in out.iter_mut() {
+                            let level = node.level.advance();
+                            *o = o.map(|s| s * level);
+                        }
+                    }
+                    node.reset_when_quiet();
                 }
             }
             shape(&mut self.strips, i.strip, out);
@@ -685,7 +731,14 @@ impl Heard<'_> {
             }
             let end = now + u64::from(*at) + (start.end - start.at);
             let origin = Origin::Song(start.from);
-            on(node, events, *at, origin, start.key, start.vel, Some(end));
+            let new = NewNote {
+                at: *at,
+                origin,
+                key: start.key,
+                vel: start.vel,
+                end: Some(end),
+            };
+            on(node, events, now, new);
         }
         cuts.for_each(|c| cut(node, events, c));
 
@@ -715,8 +768,14 @@ impl Heard<'_> {
                 velocity,
             }) => {
                 if self.keys {
-                    let vel = f32::from(velocity) / 127.0;
-                    on(node, events, e.at, from(channel), key, vel, None);
+                    let new = NewNote {
+                        at: e.at,
+                        origin: from(channel),
+                        key,
+                        vel: f32::from(velocity) / 127.0,
+                        end: None,
+                    };
+                    on(node, events, self.block.0, new);
                 }
             }
             // 누른 뒤에 다른 채널을 골랐을 수 있다. 어느 악기든 그 노트를 가진 쪽이 끈다
@@ -742,23 +801,32 @@ impl Heard<'_> {
     }
 }
 
-fn on(
-    node: &mut NodeRuntime,
-    events: &mut Vec<NoteEvent>,
+/// 켤 노트
+struct NewNote {
+    /// 블록 안의 자리
     at: u32,
     origin: Origin,
     key: u8,
     vel: f32,
     end: Option<u64>,
-) {
-    let (note, lost) = node.notes.start(origin, key, end);
+}
+
+/// `now`는 블록이 시작하는 장치 시각이다
+fn on(node: &mut NodeRuntime, events: &mut Vec<NoteEvent>, now: u64, new: NewNote) {
+    let began = now + u64::from(new.at);
+    let (note, lost) = node.notes.start(new.origin, new.key, began, new.end);
     if let Some(lost) = lost {
-        off(events, at, &lost);
+        // 건반은 곡의 노트를 다 적은 뒤에 본다. 밀려난 것이 같은 블록의 더 뒤에서 켜졌을 수 있다
+        let began = lost.began.saturating_sub(now) as u32;
+        off(events, new.at.max(began), &lost);
     }
     events.push(NoteEvent {
-        at,
+        at: new.at,
         id: note.id,
-        kind: NoteKind::On { key, vel },
+        kind: NoteKind::On {
+            key: new.key,
+            vel: new.vel,
+        },
     });
 }
 
@@ -817,17 +885,10 @@ fn send(
 ) -> bool {
     let mut settled = true;
     for plan in outs {
-        let same = |h: Handle| move |e: &&Edge| e.generation == h.generation;
-        let opened = |h: Handle| {
-            edges
-                .get(h.slot as usize)
-                .filter(same(h))
-                .is_none_or(|e| e.open)
-        };
         let work = Work {
             on: plan.on,
             delay: plan.delay,
-            may_close: plan.until.is_none_or(opened),
+            linger: plan.linger,
             fade,
         };
         let to = (plan.to as usize)

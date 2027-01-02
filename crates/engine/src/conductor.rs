@@ -9,6 +9,7 @@ use crate::core::{ControlMsg, DragLevels, EngineCore, TransportCmd, Wires};
 use crate::edge::DelayLine;
 use crate::meter::MeterBoard;
 use crate::node::{Handle, MAX_BLOCK, NodeRuntime, RtProcessor, SLOTS};
+use crate::ramp::fade_frames;
 use crate::snapshot::{
     ChannelPlan, EdgePlan, InsertPlan, PartPlan, PatternClipPlan, PatternPlan, Snapshot,
     SoundClipPlan, Span, line_up,
@@ -43,7 +44,8 @@ pub struct Conductor {
     sent: u64,
     /// 늦게 정한 값이 이긴다
     turn: u64,
-    sounds: HashMap<AssetId, Arc<Sample>>,
+    /// 올린 소리와 올린 차례
+    sounds: HashMap<AssetId, (u64, Arc<Sample>)>,
     /// 곡에서 빠졌지만 오디오가 아직 쓰고 있을 수 있는 소리. 마지막 하나가 여기 남을 때 해제한다
     bin: Vec<Arc<Sample>>,
     make: MakeInstrument,
@@ -74,6 +76,7 @@ struct Graph {
 
 struct ChannelNode {
     strip: Handle,
+    /// 마지막으로 들은 곡의 음량. 노브를 끄는 동안의 값은 적지 않는다
     levels: Levels,
     /// 무엇으로 만든 악기인가
     instrument: Option<(Handle, InstrumentKey)>,
@@ -82,8 +85,8 @@ struct ChannelNode {
     gone: bool,
 }
 
-/// 이것이 같으면 악기를 다시 만들지 않는다. 소리의 자리는 그 소리가 살아 있는 동안 하나뿐이다
-type InstrumentKey = Option<(AssetId, usize)>;
+/// 이것이 같으면 악기를 다시 만들지 않는다. 어느 소리이고 몇 번째로 올린 것인가
+type InstrumentKey = Option<(AssetId, u64)>;
 
 struct InsertNode {
     strip: Handle,
@@ -220,14 +223,11 @@ impl Conductor {
         self.changed = true;
     }
 
-    /// 곡에서 쓰는 소리를 올렸다. 장치의 샘플레이트로 미리 바꿔 둔다
-    pub fn add_sound(&mut self, id: AssetId, sound: &Sample) {
-        let frames = resample(&sound.frames, sound.rate, self.rate);
-        let sample = Arc::new(Sample {
-            rate: self.rate,
-            frames: frames.into_owned().into(),
-        });
-        self.bin.extend(self.sounds.insert(id, sample));
+    /// 곡에서 쓰는 소리를 올린다. [`at_rate`]로 미리 맞춰 둔 것을 주면 바로 끝난다
+    pub fn add_sound(&mut self, id: AssetId, sound: Arc<Sample>) {
+        self.turn += 1;
+        let new = (self.turn, at_rate(sound, self.rate));
+        self.bin.extend(self.sounds.insert(id, new).map(|s| s.1));
         self.changed = true;
     }
 
@@ -257,20 +257,17 @@ impl Conductor {
         debug_assert!(sent.is_ok(), "오디오가 {RESERVED}개를 읽지 않았다");
     }
 
-    /// 노브를 끄는 동안 채널의 음량을 바로 바꾼다. 곡에는 손을 뗄 때 명령 하나로 적는다
+    /// 노브를 끄는 동안 채널의 음량을 바로 바꾼다. 곡에는 손을 뗄 때 명령 하나로 적는다.
+    /// 적지 않고 그만두면 곡의 값으로 한 번 더 부른다
     pub fn drag_channel(&mut self, id: ChannelId, gain: f32, pan: f32, muted: bool) {
-        if let Some(c) = self.graph.channels.get_mut(&id) {
-            c.levels = Levels::new(gain, pan, muted);
-            let (strip, levels) = (c.strip, c.levels);
-            self.drag(strip, levels);
+        if let Some(strip) = self.graph.channels.get(&id).map(|c| c.strip) {
+            self.drag(strip, Levels::new(gain, pan, muted));
         }
     }
 
     pub fn drag_insert(&mut self, id: InsertId, gain: f32, pan: f32, muted: bool) {
-        if let Some(i) = self.graph.inserts.get_mut(&id) {
-            i.levels = Levels::new(gain, pan, muted);
-            let (strip, levels) = (i.strip, i.levels);
-            self.drag(strip, levels);
+        if let Some(strip) = self.graph.inserts.get(&id).map(|i| i.strip) {
+            self.drag(strip, Levels::new(gain, pan, muted));
         }
     }
 
@@ -289,6 +286,9 @@ impl Conductor {
     }
 
     fn flush_levels(&mut self) {
+        if self.meters.applied() < self.sent {
+            return; // 새로 꽂는 것의 음량이면 꽂히기 전에 도착해서 버려진다
+        }
         let room = self.control.free().saturating_sub(RESERVED);
         let now: Vec<Handle> = self.waiting.keys().copied().take(room).collect();
         for set in now.iter().filter_map(|h| self.waiting.remove(h)) {
@@ -384,12 +384,15 @@ impl Conductor {
         inserts: &HashSet<InsertId>,
         edges: &HashSet<(From, InsertId)>,
     ) -> Option<Order> {
+        // 차례가 실행마다 달라지면 더하는 차례도 달라져 소리의 끝자리가 바뀐다
+        let mut edges: Vec<(From, InsertId)> = edges.iter().copied().collect();
+        edges.sort_by_key(|(from, to)| (from.key(), *to));
         let mut waits: BTreeMap<InsertId, usize> = inserts.iter().map(|i| (*i, 0)).collect();
         let mut next: HashMap<InsertId, Vec<InsertId>> = HashMap::new();
         for (from, to) in edges {
             if let From::Insert(from) = from {
-                *waits.get_mut(to)? += 1;
-                next.entry(*from).or_default().push(*to);
+                *waits.get_mut(&to)? += 1;
+                next.entry(from).or_default().push(to);
             }
         }
         // 번호 순으로 꺼내서 같은 곡이면 늘 같은 차례가 되게 한다
@@ -434,40 +437,10 @@ impl Conductor {
     /// 그림을 곡에 맞춘다. 없어진 것은 바로 빼지 않고 닫기만 한다
     fn grow(&mut self, wanted: &HashSet<(From, InsertId)>, parts: &mut Parts) {
         let project = self.project.clone();
-        for (id, c) in project.channels().iter() {
-            let levels = Levels::new(c.gain, c.pan, c.muted);
-            let found = self.graph.channels.get_mut(&id).map(|c| {
-                c.gone = false;
-                if c.levels != levels {
-                    parts.levels.push((c.strip, levels));
-                    c.levels = levels;
-                }
-            });
-            if found.is_none() {
-                let Some(strip) = self.slots.strip() else {
-                    continue;
-                };
-                parts.strips_in.push((strip, levels));
-                parts.fresh.insert(From::Channel(id));
-                let new = ChannelNode {
-                    strip,
-                    levels,
-                    instrument: None,
-                    leaving: Vec::new(),
-                    gone: false,
-                };
-                self.graph.channels.insert(id, new);
-            }
-            self.fit_instrument(id, c, parts);
-        }
-        for (id, c) in &mut self.graph.channels {
-            if !project.channels().contains(*id) {
-                c.gone = true;
-                c.leaving.extend(c.instrument.take().map(|i| i.0));
-            }
-        }
-
-        for (id, i) in project.inserts().iter() {
+        // 칸이 모자라도 마스터는 있어야 소리가 난다
+        let mut inserts: Vec<_> = project.inserts().iter().collect();
+        inserts.sort_by_key(|(id, _)| *id != project.master());
+        for (id, i) in inserts {
             let levels = Levels::new(i.gain, i.pan, i.muted);
             if let Some(i) = self.graph.inserts.get_mut(&id) {
                 i.gone = false;
@@ -502,6 +475,39 @@ impl Conductor {
             i.gone = !project.inserts().contains(*id);
         }
 
+        for (id, c) in project.channels().iter() {
+            let levels = Levels::new(c.gain, c.pan, c.muted);
+            let found = self.graph.channels.get_mut(&id).map(|c| {
+                c.gone = false;
+                if c.levels != levels {
+                    parts.levels.push((c.strip, levels));
+                    c.levels = levels;
+                }
+            });
+            if found.is_none() {
+                let Some(strip) = self.slots.strip() else {
+                    continue;
+                };
+                parts.strips_in.push((strip, levels));
+                parts.fresh.insert(From::Channel(id));
+                let new = ChannelNode {
+                    strip,
+                    levels,
+                    instrument: None,
+                    leaving: Vec::new(),
+                    gone: false,
+                };
+                self.graph.channels.insert(id, new);
+            }
+            self.fit_instrument(id, c, parts);
+        }
+        for (id, c) in &mut self.graph.channels {
+            if !project.channels().contains(*id) {
+                c.gone = true;
+                c.leaving.extend(c.instrument.take().map(|i| i.0));
+            }
+        }
+
         let mut missing = wanted.clone();
         for e in &mut self.graph.edges {
             e.on = missing.remove(&(e.from, e.to));
@@ -527,10 +533,13 @@ impl Conductor {
     /// 채널의 악기가 곡과 다르면 새로 만들고 옛것은 내보낸다
     fn fit_instrument(&mut self, id: ChannelId, c: &Channel, parts: &mut Parts) {
         let sound = match &c.source {
-            Source::Sample(s) => self.sounds.get(&s.asset).map(|sound| (s.asset, sound)),
+            Source::Sample(s) => self
+                .sounds
+                .get(&s.asset)
+                .map(|(n, sound)| ((s.asset, *n), sound)),
             _ => None,
         };
-        let key: InstrumentKey = sound.map(|(id, s)| (id, Arc::as_ptr(s) as usize));
+        let key: InstrumentKey = sound.map(|(key, _)| key);
         let Some(node) = self.graph.channels.get_mut(&id) else {
             return;
         };
@@ -593,16 +602,26 @@ impl Conductor {
         let delays: Vec<u32> = (self.graph.edges.iter())
             .map(|e| arrives(e.to).saturating_sub(leaves(e.from)))
             .collect();
-        // 닫는 길은 같은 곳에서 나가는 새 길이 열리기를 기다린다
-        let opening: HashMap<From, Handle> = (self.graph.edges.iter())
-            .filter(|e| e.on)
-            .map(|e| (e.from, e.edge))
+        // 지운 것에서 나가는 길은 안의 소리가 다 나온 뒤에 닫는다. 악기는 5ms 동안 사라지고, 이펙트는
+        // 늦추는 만큼 늦게 나온다
+        let lingers: Vec<u32> = (self.graph.edges.iter())
+            .map(|e| match e.from {
+                From::Insert(id) if self.graph.inserts.get(&id).is_some_and(|i| i.gone) => {
+                    self.latency(id)
+                }
+                From::Channel(id) if self.graph.channels.get(&id).is_some_and(|c| c.gone) => {
+                    fade_frames(self.rate)
+                }
+                _ => 0,
+            })
             .collect();
 
         let mut edges_in = Vec::new();
         let mut plans: HashMap<From, Vec<EdgePlan>> = HashMap::new();
-        for (e, delay) in self.graph.edges.iter_mut().zip(delays) {
+        for ((e, delay), linger) in self.graph.edges.iter_mut().zip(delays).zip(lingers) {
+            // 닫는 길은 늦추는 양을 바꾸지 않고 담긴 것만 내보낸다
             let fits = match e.line {
+                _ if !e.on => true,
                 Some(holds) => holds >= delay,
                 None => delay == 0,
             };
@@ -624,11 +643,9 @@ impl Conductor {
                 to: *to,
                 on: e.on,
                 delay,
-                until: opening.get(&e.from).copied().filter(|_| !e.on),
+                linger,
             });
         }
-        // 여는 것을 먼저 해야 닫는 쪽이 같은 블록에서 따라 닫는다
-        plans.values_mut().for_each(|p| p.sort_by_key(|e| !e.on));
         (edges_in, plans)
     }
 
@@ -708,7 +725,7 @@ impl Conductor {
                     let Source::Sample(s) = &c.source else {
                         continue;
                     };
-                    let Some(sample) = self.sounds.get(&s.asset) else {
+                    let Some((_, sample)) = self.sounds.get(&s.asset) else {
                         continue;
                     };
                     let whole = sample.frames.len() as u64;
@@ -780,23 +797,17 @@ impl Graph {
     fn let_out(&mut self) {
         let fed: HashSet<InsertId> = self.edges.iter().map(|e| e.to).collect();
         for e in &mut self.edges {
-            e.on |= match e.from {
-                From::Channel(id) => self.channels.get(&id).is_some_and(|c| c.gone),
-                From::Insert(id) => {
-                    fed.contains(&id) && self.inserts.get(&id).is_some_and(|i| i.gone)
-                }
-            };
+            if let From::Insert(id) = e.from {
+                e.on |= fed.contains(&id) && self.inserts.get(&id).is_some_and(|i| i.gone);
+            }
         }
     }
 
     /// 소리가 다 사라진 것을 뺀다
     fn sweep(&mut self, parts: &mut Parts) {
-        let (channels, inserts) = (&self.channels, &mut self.inserts);
-        let silent = |from| matches!(from, From::Channel(id) if channels[&id].gone);
         self.edges.retain(|e| {
-            let stays = e.on && !silent(e.from);
-            parts.edges_out.extend((!stays).then_some(e.edge.slot));
-            stays
+            parts.edges_out.extend((!e.on).then_some(e.edge.slot));
+            e.on
         });
         let ends = self
             .edges
@@ -808,7 +819,7 @@ impl Graph {
             parts.strips_out.extend(c.gone.then_some(c.strip.slot));
             !c.gone
         });
-        inserts.retain(|id, i| {
+        self.inserts.retain(|id, i| {
             let stays = !i.gone || used.contains(id);
             if !stays {
                 parts.nodes_out.extend(i.nodes.iter().map(|n| n.0.slot));
@@ -817,6 +828,18 @@ impl Graph {
             stays
         });
     }
+}
+
+/// 소리를 장치의 샘플레이트로 바꾼다. 이미 맞으면 그대로 돌려준다.
+///
+/// 긴 소리는 몇 초가 걸릴 수 있다. 메인 스레드가 아닌 곳에서 미리 부른다.
+pub fn at_rate(sound: Arc<Sample>, rate: u32) -> Arc<Sample> {
+    if sound.rate == rate {
+        return sound;
+    }
+    let frames = resample(&sound.frames, sound.rate, rate).into_owned();
+    let frames = frames.into();
+    Arc::new(Sample { rate, frames })
 }
 
 fn span(start: u64, end: u64) -> Span {

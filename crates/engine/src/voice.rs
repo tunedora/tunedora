@@ -7,7 +7,7 @@ use tunedora_model::ClipId;
 
 const VOICES: usize = 256;
 /// 자른 자리에서 튀지 않게 하는 길이
-const EDGE: u64 = 64;
+const EDGE: u32 = 64;
 
 /// 어느 클립을 어디서부터 트는가. 이것이 같으면 이어서 튼다
 #[derive(Clone)]
@@ -33,6 +33,8 @@ struct Voice {
     leaving: bool,
     level: Ramp,
     gain: Ramp,
+    /// 자른 끝으로 가면서 줄이는 음량
+    tail: Ramp,
     /// 이번 구간에도 있어야 하는가
     wanted: bool,
 }
@@ -81,7 +83,7 @@ impl ClipVoices {
         // 소리의 진짜 처음이면 그대로 낸다. 잘라 둔 자리나 중간이면 짧게 올린다
         let rise = match at {
             0 => 0,
-            at if at == sound.from => EDGE as u32,
+            at if at == sound.from => EDGE,
             _ => self.fade,
         };
         let mut level = Ramp::new(if rise == 0 { 1.0 } else { 0.0 });
@@ -94,6 +96,7 @@ impl ClipVoices {
             leaving: false,
             level,
             gain: Ramp::new(sound.gain),
+            tail: Ramp::new(1.0),
             wanted: true,
         });
         true
@@ -128,11 +131,6 @@ impl ClipVoices {
         sounded
     }
 
-    /// 줄이고 있는 것이 없는가
-    pub fn is_settled(&self) -> bool {
-        !self.voices.iter().flatten().any(|v| v.leaving)
-    }
-
     /// 계획에서 사라진 채널의 것을 버린다. 그 채널은 이미 소리가 나지 않는다
     pub fn keep(&mut self, channels: impl Fn(u32) -> Option<u32>) {
         for slot in &mut self.voices {
@@ -162,16 +160,16 @@ impl Voice {
                 self.leaving = true;
                 self.level.set(0.0, fade);
             }
-            let Some(frame) = frames.get(self.at as usize).filter(|_| self.at < end) else {
+            let Some(frame) = frames.get(self.at as usize) else {
                 return false;
             };
-            let mut level = self.level.advance() * self.gain.advance();
-            if self.leaving && self.level.settled() == Some(0.0) {
+            // 끝을 재생 자리 바로 뒤로 당기면 줄일 틈이 모자란다. 그때는 끝을 조금 넘겨서라도 줄인다
+            let ends = !natural && end.saturating_sub(self.at) <= EDGE.into();
+            self.tail.set(if ends { 0.0 } else { 1.0 }, EDGE);
+            let level = self.level.advance() * self.gain.advance() * self.tail.advance();
+            let silent = |r: &Ramp| r.settled() == Some(0.0);
+            if (self.leaving && silent(&self.level)) || silent(&self.tail) {
                 return false;
-            }
-            let left = end - self.at;
-            if !natural && left <= EDGE {
-                level *= left as f32 / EDGE as f32;
             }
             o[0] += frame[0] * level;
             o[1] += frame[1] * level;

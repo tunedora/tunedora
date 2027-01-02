@@ -104,6 +104,8 @@ impl Rig {
     }
 
     pub fn with_sound(mut self, id: u64, sound: &Sample) -> Self {
+        let (rate, frames) = (sound.rate, sound.frames.clone());
+        let sound = Arc::new(Sample { rate, frames });
         self.conductor.add_sound(AssetId(id), sound);
         self
     }

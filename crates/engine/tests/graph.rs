@@ -107,8 +107,8 @@ fn dragging_reaches_the_ear_before_the_song() {
     r.conductor.drag_channel(pad, 0.5, 0.0, false);
     let out = r.run(9600, 480);
     assert!(jump(&out) < 0.5 / 200.0 && (out[9599] - 0.25).abs() < 1e-5);
-    // 적지 않고 놓으면 곡의 값으로 돌아온다
-    r.conductor.follow(&project("", 1, 1, ""));
+    // 적지 않고 그만두면 곡의 값으로 한 번 더 부른다
+    r.conductor.drag_channel(pad, 1.0, 0.0, false);
     assert!((r.run(4800, 480)[4799] - 0.5).abs() < 1e-5);
 }
 
@@ -153,7 +153,8 @@ fn clips_can_be_moved_trimmed_and_muted_under_the_playhead() {
 fn changing_the_sound_fades_the_old_one() {
     let mut r = playing(&project("", 1, 1, ""));
     let other = steady(48_000, 4_000_000, 0.25);
-    r.conductor.add_sound(tunedora_model::AssetId(5), &other);
+    r.conductor
+        .add_sound(tunedora_model::AssetId(5), std::sync::Arc::new(other));
     let out = r.run(4800, 480);
     assert!(jump(&out) < 1.0 / 200.0 && out[4799] == 0.25);
 }

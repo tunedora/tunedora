@@ -134,7 +134,7 @@ fn main() {
         rate: 48_000,
         frames: (0..24_000).map(|n| [(n as f32 * 0.03).sin(); 2]).collect(),
     };
-    conductor.add_sound(done.id::<AssetId>(t(0)).expect("만들었다"), &sound);
+    conductor.add_sound(done.id::<AssetId>(t(0)).expect("만들었다"), Arc::new(sound));
     conductor.transport(TransportCmd::Play);
 
     let (mut plain, mut swap, mut build) = (

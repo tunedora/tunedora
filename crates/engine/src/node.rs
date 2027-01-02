@@ -65,4 +65,12 @@ impl NodeRuntime {
             resetting: false,
         }
     }
+
+    /// 소리를 다 줄였으면 악기에 남은 것을 지운다
+    pub fn reset_when_quiet(&mut self) {
+        if self.resetting && self.level.settled() == Some(0.0) {
+            self.processor.reset();
+            self.resetting = false;
+        }
+    }
 }

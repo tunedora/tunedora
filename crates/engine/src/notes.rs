@@ -30,6 +30,8 @@ pub struct Note {
     pub id: u32,
     pub origin: Origin,
     pub key: u8,
+    /// 켠 장치 시각
+    pub began: u64,
     /// 끝나는 장치 시각. 라이브는 손을 뗄 때까지 모른다
     pub end: Option<u64>,
 }
@@ -65,11 +67,18 @@ impl ActiveNotes {
     }
 
     /// 새 노트를 적는다. 자리가 없으면 가장 오래된 것을 빼서 함께 돌려준다
-    pub fn start(&mut self, origin: Origin, key: u8, end: Option<u64>) -> (Note, Option<Note>) {
+    pub fn start(
+        &mut self,
+        origin: Origin,
+        key: u8,
+        began: u64,
+        end: Option<u64>,
+    ) -> (Note, Option<Note>) {
         let note = Note {
             id: self.next,
             origin,
             key,
+            began,
             end,
         };
         self.next = self.next.wrapping_add(1);
@@ -126,8 +135,8 @@ mod tests {
     #[test]
     fn same_key_twice_is_two_notes() {
         let mut notes = ActiveNotes::default();
-        let (a, _) = notes.start(LIVE, 60, None);
-        let (b, _) = notes.start(LIVE, 60, None);
+        let (a, _) = notes.start(LIVE, 60, 0, None);
+        let (b, _) = notes.start(LIVE, 60, 0, None);
         let key = |n: &Note| n.key == 60;
         assert_eq!(notes.take_first(key), Some(a));
         assert_eq!(notes.take_first(key), Some(b));
@@ -138,11 +147,11 @@ mod tests {
     #[test]
     fn full_table_gives_back_the_oldest() {
         let mut notes = ActiveNotes::default();
-        let (first, _) = notes.start(LIVE, 1, Some(5));
+        let (first, _) = notes.start(LIVE, 1, 0, Some(5));
         for _ in 1..MAX {
-            assert_eq!(notes.start(LIVE, 2, Some(5)).1, None);
+            assert_eq!(notes.start(LIVE, 2, 0, Some(5)).1, None);
         }
-        let (_, lost) = notes.start(LIVE, 3, Some(5));
+        let (_, lost) = notes.start(LIVE, 3, 0, Some(5));
         assert_eq!(lost, Some(first));
         assert_eq!((notes.len(), notes.iter().count()), (MAX, MAX));
         notes.clear();

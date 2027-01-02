@@ -290,7 +290,7 @@ impl Studio {
             Conductor::new(project, RATE, Box::new([]), board, Box::new(make));
         for (n, length) in LENGTHS.iter().enumerate() {
             let id: AssetId = done.id(TempId(n as u32)).unwrap();
-            conductor.add_sound(id, &hump(*length));
+            conductor.add_sound(id, Arc::new(hump(*length)));
         }
         Self {
             executor,
@@ -322,9 +322,10 @@ fn nothing_sticks_clicks_or_allocates_while_everything_changes() {
         let mut d = Dice(seed * 6007);
         let mut s = Studio::new(&user, &mut d);
         s.conductor.transport(TransportCmd::Play);
-        let mut out = vec![0.0; 480 * 2];
+        // 5ms 여닫기가 한 블록에 끝나는 것과 여러 블록에 걸치는 것을 섞는다
+        let mut out = vec![0.0; [480, 64, 200, 1024][seed as usize % 4] * 2];
         // 앞 블록의 끝 두 샘플을 이어 붙여 본다
-        let mut left = vec![0.0f32; 2];
+        let mut sides = [vec![0.0f32; 2], vec![0.0f32; 2]];
         for step in 0..600 {
             if d.roll(3) == 0 {
                 match d.roll(12) {
@@ -365,16 +366,18 @@ fn nothing_sticks_clicks_or_allocates_while_everything_changes() {
             s.block(&mut out);
             assert_eq!(violations(), before, "{seed} {step}");
 
-            left.drain(..left.len() - 2);
-            left.extend(out.iter().step_by(2));
-            let peak = left.iter().fold(0.0f32, |a, s| a.max(s.abs()));
-            let bend = left.windows(3).map(kink).fold(0.0, f32::max);
-            // 소리 하나가 갑자기 끊기면 0.05만큼 꺾인다
-            assert!(bend <= 0.04 * peak + 0.002, "{seed} {step}: {bend} {peak}");
-            (loudest, worst) = (loudest.max(peak), worst.max(bend));
+            for (n, side) in sides.iter_mut().enumerate() {
+                side.drain(..side.len() - 2);
+                side.extend(out.iter().skip(n).step_by(2));
+                let peak = side.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+                let bend = side.windows(3).map(kink).fold(0.0, f32::max);
+                // 소리 하나가 갑자기 끊기면 0.05만큼 꺾인다
+                assert!(bend <= 0.04 * peak + 0.002, "{seed} {step}: {bend} {peak}");
+                (loudest, worst) = (loudest.max(peak), worst.max(bend));
+            }
         }
         s.conductor.transport(TransportCmd::Stop);
-        for _ in 0..200 {
+        for _ in 0..200 * 480 / (out.len() / 2) {
             s.conductor.tick();
             s.block(&mut out);
         }

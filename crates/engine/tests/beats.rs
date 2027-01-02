@@ -122,7 +122,10 @@ fn by_hand(p: &Project, clock: BeatClock) -> Vec<Played> {
             {
                 for round in 0..=(c.from.0 + c.len.0) / pattern.len.0 {
                     let base = round * pattern.len.0;
-                    let on = base + swing.play(n.at.0).min(pattern.len.0 - 1);
+                    let on = base
+                        + swing
+                            .play(n.at.0)
+                            .min(pattern.len.0 - clock.ticks_in_sample());
                     let off = (base + swing.play(n.at.0 + n.len.0)).max(on);
                     let (first, last) = (c.from.0, c.from.0 + c.len.0);
                     if (first..last).contains(&on) {

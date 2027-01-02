@@ -85,7 +85,7 @@ struct App<'a> {
     watch: DefaultWatch,
     seen_defaults: u32,
     demo: Demo,
-    kick: Sample,
+    kick: Arc<Sample>,
     conductor: Option<Conductor>,
     keyboard: Option<Producer<MidiMsg>>,
     midi: Option<MidiInput>,
@@ -113,7 +113,7 @@ impl<'a> App<'a> {
             watch,
             seen_defaults: 0,
             demo,
-            kick,
+            kick: Arc::new(kick),
             conductor: None,
             keyboard: None,
             midi: None,
@@ -128,7 +128,7 @@ impl<'a> App<'a> {
     }
 
     fn run(mut self, console: Option<Console>) -> ExitCode {
-        self.start(true);
+        self.start();
         if self.running.is_none() && console.is_none() {
             return ExitCode::FAILURE;
         }
@@ -200,7 +200,7 @@ impl<'a> App<'a> {
     }
 
     /// 지금의 기본 장치와, 열리는 첫 미디 입력을 연다
-    fn start(&mut self, play: bool) {
+    fn start(&mut self) {
         self.seen_defaults = self.watch.changes();
         let (args, faults) = (self.args, self.args.faults.clone());
         let waiting = match audio::open_device(args.block, args.spare, faults) {
@@ -217,11 +217,13 @@ impl<'a> App<'a> {
         let meters = Arc::clone(&self.meters);
         let (mut conductor, mut core) =
             Conductor::new(project, rate, inputs, meters, song::instruments());
-        conductor.add_sound(self.demo.kick, &self.kick);
+        conductor.add_sound(self.demo.kick, Arc::clone(&self.kick));
         conductor.send(ControlMsg::Keys(Some(self.demo.keys)));
         conductor.tick();
-        if play {
-            conductor.transport(TransportCmd::Play);
+        match &self.last {
+            // 틀던 자리에서 이어 간다. 멈춰 있었으면 멈춘 채다
+            Some(old) => core.resume(old),
+            None => conductor.transport(TransportCmd::Play),
         }
         if args.log.is_some() {
             core.stats.blocks.reserve_exact(LOG_BLOCKS);
@@ -275,9 +277,10 @@ impl<'a> App<'a> {
     /// 오디오 스레드를 끝내고 엔진을 돌려받는다
     fn stop(&mut self) -> Option<Exit> {
         let running = self.running.take()?;
-        // 지휘자는 엔진과 짝이다. 다시 틀 때 새로 만든다
+        let ran = running.stop();
+        // 지휘자는 엔진과 짝이다. 다시 틀 때 새로 만든다. 소리의 마지막 주인이므로 오디오가 멎은 뒤에 버린다
         (self.conductor, self.keyboard) = (None, None);
-        let Some((core, exit)) = running.stop() else {
+        let Some((core, exit)) = ran else {
             self.dead = true;
             return None;
         };
@@ -287,9 +290,8 @@ impl<'a> App<'a> {
 
     fn act(&mut self, action: Action, at: Qpc) {
         if let Action::Restart = action {
-            let play = self.running.is_none() || self.meters.playing();
             self.stop();
-            return self.start(play);
+            return self.start();
         }
         // 장치가 없으면 들을 엔진도 없다
         let (Some(conductor), Some(keyboard)) = (&mut self.conductor, &mut self.keyboard) else {

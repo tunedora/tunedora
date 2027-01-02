@@ -17,7 +17,7 @@ mod voice;
 pub use crate::core::{
     BlockRecord, BlockTime, ControlMsg, DragLevels, EngineCore, Stats, TransportCmd,
 };
-pub use conductor::{Conductor, MakeInstrument};
+pub use conductor::{Conductor, MakeInstrument, at_rate};
 pub use meter::MeterBoard;
 pub use node::{MAX_BLOCK, NoteEvent, NoteKind, RtProcessor};
 pub use sample_player::{Playback, SamplePlayer};

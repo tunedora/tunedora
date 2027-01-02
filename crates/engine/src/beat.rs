@@ -18,6 +18,12 @@ impl BeatClock {
         ((num + den / 2) / den) as u64
     }
 
+    /// 이만큼 떨어진 두 틱은 늘 다른 샘플에 놓인다
+    pub fn ticks_in_sample(&self) -> u64 {
+        let den = u128::from(self.tempo.milli()) * u128::from(TICKS_PER_BEAT);
+        den.div_ceil(u128::from(self.rate.max(1)) * 60_000) as u64
+    }
+
     /// `sample_at`이 `sample`이거나 그 뒤인 첫 틱.
     ///
     /// 이것으로 블록을 나누면 어느 틱도 두 번 나오거나 빠지지 않는다.

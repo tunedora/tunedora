@@ -50,8 +50,8 @@ pub(crate) struct EdgePlan {
     pub on: bool,
     /// 늦출 샘플 수
     pub delay: u32,
-    /// 닫는 중이면, 이 길이 열릴 때까지 기다린다
-    pub until: Option<Handle>,
+    /// 닫기 전에 기다릴 샘플 수. 지운 이펙트 안에 남은 소리가 이만큼 더 나온다
+    pub linger: u32,
 }
 
 pub(crate) struct PatternPlan {
@@ -176,9 +176,18 @@ impl Snapshot {
         self.patterns.get(n)
     }
 
-    /// `[from, to)` 샘플에서 시작하는 노트를 모두 알린다
-    pub fn starts(&self, mode: PlayMode, from: u64, to: u64, mut found: impl FnMut(Start)) {
-        let window = (self.clock.first_tick(from), self.clock.first_tick(to));
+    /// `[from, to)` 샘플에서 시작하는 노트를 모두 알린다. `least`보다 앞선 틱의 것은 이미 울렸다
+    pub fn starts(
+        &self,
+        mode: PlayMode,
+        (from, to): (u64, u64),
+        least: u64,
+        mut found: impl FnMut(Start),
+    ) {
+        let window = (
+            self.clock.first_tick(from).max(least),
+            self.clock.first_tick(to),
+        );
         match mode {
             PlayMode::Pattern(id) => {
                 if let Some(pattern) = self.pattern(id) {
@@ -209,14 +218,18 @@ impl Snapshot {
         if from >= to {
             return;
         }
+        let latest = self.latest(pattern);
         for round in from / pattern.len..=(to - 1) / pattern.len {
             let base = round * pattern.len;
             let (from, to) = (from.saturating_sub(base), (to - base).min(pattern.len));
+            if from > latest {
+                continue;
+            }
             for part in &pattern.parts {
                 let first = part.swing.first(from);
-                // 스윙이 패턴 밖으로 미는 노트는 끝에서 울린다. 사라지면 안 된다
-                let last = if to == pattern.len {
-                    to
+                // 끝에 몰린 노트는 마지막 샘플에서 함께 울린다
+                let last = if to > latest {
+                    pattern.len
                 } else {
                     part.swing.first(to)
                 };
@@ -228,6 +241,12 @@ impl Snapshot {
                 }
             }
         }
+    }
+
+    /// 패턴에서 노트가 울릴 수 있는 마지막 틱. 스윙이 더 뒤로 미는 노트도 여기서 울린다.
+    /// 이보다 뒤는 패턴이 끝나는 샘플과 겹쳐서, 되풀이하면 사라진다
+    fn latest(&self, pattern: &PatternPlan) -> u64 {
+        pattern.len.saturating_sub(self.clock.ticks_in_sample())
     }
 
     /// 노트 하나가 곡의 어디에서 울리고 끝나는가
@@ -243,7 +262,7 @@ impl Snapshot {
             return None; // 줄여서 가려진 노트다
         }
         let base = round * pattern.len;
-        let begins = base + part.swing.play(note.at.0).min(pattern.len - 1);
+        let begins = base + part.swing.play(note.at.0).min(self.latest(pattern));
         // 클립의 끝에서 노트도 끝난다
         let limit = placed.from + placed.len;
         let ends = base + part.swing.play(note.at.0 + note.len.0);
