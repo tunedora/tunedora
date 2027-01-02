@@ -9,7 +9,7 @@ use tunedora_base::rt::{CheckedAlloc, RtScope, violations};
 use tunedora_base::{Flicks, Qpc, Tempo, Ticks};
 use tunedora_engine::beat::{BeatClock, Swing};
 use tunedora_engine::{
-    BlockTime, ControlMsg, NoteEvent, NoteKind, PlayMode, RtProcessor, TransportCmd,
+    BlockTime, ControlMsg, EventKind, NodeEvent, PlayMode, Plugged, RtProcessor, TransportCmd,
 };
 use tunedora_model::{AssetId, ChannelId, InsertId, PatternId, Project};
 
@@ -28,7 +28,7 @@ fn late(frames: usize) -> (Box<dyn RtProcessor>, u32) {
 }
 
 impl RtProcessor for Late {
-    fn process(&mut self, audio: &mut [[f32; 2]], _: &[NoteEvent]) {
+    fn process(&mut self, audio: &mut [[f32; 2]], _: &[NodeEvent]) {
         for frame in audio {
             std::mem::swap(frame, &mut self.0[self.1]);
             self.1 = (self.1 + 1) % self.0.len();
@@ -561,8 +561,9 @@ fn pairs(log: &Log) -> HashMap<u32, u8> {
     let mut on = HashMap::new();
     for (_, _, e) in log.entries() {
         match e.kind {
-            NoteKind::On { key, .. } => drop(on.insert(e.id, key)),
-            NoteKind::Off => assert!(on.remove(&e.id).is_some(), "{e:?}"),
+            EventKind::On { key, .. } => drop(on.insert(e.id, key)),
+            EventKind::Off { key } => assert_eq!(on.remove(&e.id), Some(key), "{e:?}"),
+            EventKind::Param(_) => {}
         }
     }
     on
@@ -747,4 +748,94 @@ fn whatever_sounds_is_in_the_song() {
         }
     }
     assert!(edits > 3000 && looked > 10_000, "{edits} {looked}");
+}
+
+/// 끝까지 트는 소리는 정지해도 남고, 한 번 더 정지하면 그친다
+#[test]
+fn stopping_twice_silences_everything() {
+    let notes = r#"[{"id":1,"at":0,"len":1000,"key":60,"vel":1.0}]"#;
+    let rest = format!(
+        r#","assets":[{}],"channels":[{{"id":10,"name":"c","out":1,
+        "source":{{"kind":"sample","asset":5}}}}],
+        "patterns":[{{"id":20,"name":"p","len":{BEAT},"parts":[{{"id":10,"notes":{notes}}}]}}]"#,
+        asset(5)
+    );
+    let mut r = Rig::new(&song(120.0, "", &rest), RATE, samplers());
+    r = r.with_sound(5, &steady(RATE, 400_000, 0.5)).ready();
+    r.transport(TransportCmd::Mode(PlayMode::Pattern(PatternId(20))));
+    r.transport(TransportCmd::Play);
+    r.run(4800, 480);
+    r.transport(TransportCmd::Stop);
+    assert_eq!(r.run(4800, 480)[4799], 0.5);
+    r.transport(TransportCmd::Stop);
+    let out = r.run(4800, 480);
+    assert!(jump(&out) < SLOPE * 1.1 && out[300..].iter().all(|s| *s == 0.0));
+}
+
+/// 받은 노브 값을 그대로 소리로 낸다
+struct Dial([f64; 2]);
+
+impl RtProcessor for Dial {
+    fn process(&mut self, audio: &mut [[f32; 2]], events: &[NodeEvent]) {
+        for e in events {
+            if let EventKind::Param(value) = e.kind {
+                self.0[e.id as usize] = value;
+            }
+        }
+        audio.fill(self.0.map(|v| v as f32));
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// 노브는 끄는 동안에도, 곡에 적은 뒤에도, 되돌린 뒤에도 마지막에 정한 값이다
+#[test]
+fn a_plugin_knob_follows_the_hand_and_the_song() {
+    let p = |params: &str| {
+        let source = format!(r#"{{"kind":"sample","asset":5,"params":{{{params}}}}}"#);
+        let channels = format!(r#"[{{"id":10,"name":"c","out":1,"source":{source}}}]"#);
+        let rest = format!(r#","assets":[{}],"channels":{channels}"#, asset(5));
+        song(120.0, "", &rest)
+    };
+    let make = Box::new(|c: &tunedora_model::Channel, _: Option<&_>, _| {
+        let params = vec![(0, 0.25), (1, 0.0)];
+        let value = |id, default| match &c.source {
+            tunedora_model::Source::Sample(s) => s.params.get(id).unwrap_or(default),
+            _ => default,
+        };
+        let processor = Box::new(Dial([value(0, 0.25), value(1, 0.0)]));
+        Some(Plugged { processor, params })
+    });
+    let mut r = Rig::new(&p(r#""0":0.5"#), RATE, make).ready();
+    let knob = ChannelId(10);
+    assert_eq!(r.run(4800, 480)[4799], 0.5);
+    for n in 0..3000 {
+        r.conductor.drag_param(knob, 0, f64::from(n) / 3000.0);
+    }
+    r.conductor.drag_param(knob, 0, 0.75);
+    r.conductor.drag_param(knob, 7, 9.0); // 없는 노브다
+    assert_eq!(r.run(4800, 480)[4799], 0.75);
+    // 다른 까닭으로 묶음이 나가도 손을 따라간다
+    r.conductor
+        .add_sound(AssetId(6), std::sync::Arc::new(click(RATE)));
+    assert_eq!(r.run(4800, 480)[4799], 0.75);
+    // 끄는 중에 소리가 바뀌어 악기를 새로 만들어도 그렇다
+    r.conductor
+        .add_sound(AssetId(5), std::sync::Arc::new(click(RATE)));
+    assert_eq!(r.run(4800, 480)[4799], 0.75);
+    r.conductor.follow(&p(r#""0":0.75"#));
+    assert_eq!(r.run(4800, 480)[4799], 0.75);
+    // 곡을 적자마자 다시 잡으면 나중에 정한 쪽이 이긴다
+    r.conductor.follow(&p(r#""0":0.6"#));
+    r.conductor.drag_param(knob, 0, 0.9);
+    assert_eq!(r.run(4800, 480)[4799], 0.9);
+    r.conductor.follow(&p(r#""0":0.9"#));
+    r.run(4800, 480);
+    r.conductor
+        .add_sound(AssetId(5), std::sync::Arc::new(click(RATE)));
+    r.conductor.follow(&p(r#""0":0.1"#));
+    assert_eq!(r.run(4800, 480)[4799], 0.1);
+    // 되돌리면 기본값으로도 간다
+    r.conductor.follow(&p(""));
+    assert_eq!(r.run(4800, 480)[4799], 0.25);
 }

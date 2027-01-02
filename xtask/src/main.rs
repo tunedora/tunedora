@@ -1,3 +1,4 @@
+mod bundle;
 mod deps;
 mod rules;
 mod uses;
@@ -9,10 +10,30 @@ use std::{env, fs, path::Path};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args != ["check-deps"] {
-        eprintln!("사용법: cargo xtask check-deps");
-        return ExitCode::from(2);
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["check-deps"] => run_check(),
+        ["bundle"] => run_bundle(),
+        _ => {
+            eprintln!("사용법: cargo xtask <check-deps | bundle>");
+            ExitCode::from(2)
+        }
     }
+}
+
+fn run_bundle() -> ExitCode {
+    match root().and_then(bundle::bundle) {
+        Ok(files) => {
+            files.iter().for_each(|f| println!("{}", f.display()));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_check() -> ExitCode {
     match check_deps() {
         Ok((count, problems)) if problems.is_empty() => {
             println!("크레이트 {count}개 의존 검사 통과");
@@ -35,11 +56,14 @@ fn main() -> ExitCode {
 
 type Error = Box<dyn std::error::Error>;
 
+fn root() -> Result<&'static Path, Error> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.parent().ok_or("xtask".into())
+}
+
 /// 살펴본 크레이트 수와 찾은 위반을 돌려준다.
 fn check_deps() -> Result<(usize, Vec<String>), Error> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or("xtask")?;
+    let root = root()?;
     let doc = fs::read_to_string(root.join("docs/architecture.md"))?;
     let rules = rules::parse(&doc.replace("\r\n", "\n")).map_err(|e| match e {
         Broken::NoTable => "docs/architecture.md에서 \"의존 규칙\" 표를 찾지 못했습니다. 표 제목과 형식을 확인하세요".to_owned(),

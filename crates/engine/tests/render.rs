@@ -4,7 +4,7 @@ mod common;
 
 use common::{BEAT, Rig, asset, samplers, song};
 use tunedora_base::Sample;
-use tunedora_engine::{BlockTime, MissingSound, NoteEvent, Render, RtProcessor, TransportCmd};
+use tunedora_engine::{BlockTime, MissingSound, NodeEvent, Render, RtProcessor, TransportCmd};
 use tunedora_model::{AssetId, InsertId, Project};
 
 const RATE: u32 = 48_000;
@@ -24,7 +24,7 @@ impl Echo {
 }
 
 impl RtProcessor for Echo {
-    fn process(&mut self, audio: &mut [[f32; 2]], _: &[NoteEvent]) {
+    fn process(&mut self, audio: &mut [[f32; 2]], _: &[NodeEvent]) {
         for frame in audio {
             let held = &mut self.line[self.at];
             let out = *held;

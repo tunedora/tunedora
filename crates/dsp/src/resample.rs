@@ -1,5 +1,5 @@
+use crate::kernel::kernel;
 use std::borrow::Cow;
-use std::f64::consts::PI;
 
 /// 한쪽으로 보는 샘플 수. 길수록 가파르고 무겁다
 const REACH: usize = 32;
@@ -28,7 +28,7 @@ pub fn resample(from: &[[f32; 2]], from_rate: u32, to_rate: u32) -> Cow<'_, [[f3
         let at = table.len();
         table.extend((0..taps).map(|k| {
             let x = k as f64 - (reach as f64 - 1.0) - offset;
-            kernel(x, scale, reach as f64)
+            kernel(x, scale, reach as f64, BETA)
         }));
         // 가지마다 합을 1로 맞춘다. 그러지 않으면 아주 작은 떨림이 생긴다
         let sum: f64 = table[at..].iter().sum();
@@ -54,26 +54,6 @@ pub fn resample(from: &[[f32; 2]], from_rate: u32, to_rate: u32) -> Cow<'_, [[f3
     frames.collect()
 }
 
-fn kernel(x: f64, scale: f64, reach: f64) -> f64 {
-    let inside = 1.0 - (x / reach).powi(2);
-    if inside <= 0.0 {
-        return 0.0;
-    }
-    let t = PI * x * scale;
-    let sinc = if t == 0.0 { 1.0 } else { t.sin() / t };
-    sinc * bessel(BETA * inside.sqrt()) / bessel(BETA)
-}
-
-/// 0차 변형 베셀 함수
-fn bessel(x: f64) -> f64 {
-    let (mut sum, mut term) = (1.0, 1.0);
-    for n in 1..40 {
-        term *= (x / 2.0 / f64::from(n)).powi(2);
-        sum += term;
-    }
-    sum
-}
-
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
@@ -81,6 +61,7 @@ fn gcd(a: u32, b: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
 
     fn sine(rate: u32, hz: f64, frames: usize) -> Vec<[f32; 2]> {
         let at = |n: usize| (n as f64 * hz * 2.0 * PI / f64::from(rate)).sin() as f32;

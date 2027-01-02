@@ -16,6 +16,8 @@ pub(crate) struct Batch {
     pub edges_in: Box<[NewEdge]>,
     /// 값이 바뀐 스트립
     pub levels: Box<[SetLevels]>,
+    /// 값이 바뀐 노브
+    pub params: Box<[SetParam]>,
     pub snapshot: Box<Snapshot>,
     /// 뺄 노드. 빼고 나면 차 있다
     pub nodes_out: Box<[(u32, Option<Box<NodeRuntime>>)]>,
@@ -49,5 +51,15 @@ pub(crate) struct SetLevels {
     pub strip: Handle,
     pub levels: Levels,
     /// 늦게 정한 것이 크다. 큐와 묶음의 순서가 섞여도 이것으로 가린다
+    pub turn: u64,
+}
+
+/// 노브 하나를 돌린다
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct SetParam {
+    pub node: Handle,
+    pub id: u32,
+    pub value: f64,
+    /// [`SetLevels::turn`]과 같다
     pub turn: u64,
 }

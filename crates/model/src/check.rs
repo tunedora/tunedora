@@ -35,10 +35,12 @@ impl Project {
             limits::gain(c.gain)?;
             limits::pan(c.pan)?;
             c.out.map_or(Ok(()), |out| there(&self.inserts, out))?;
-            if let Source::Sample(s) = &c.source
-                && !self.assets.contains(s.asset)
-            {
-                return Err(missing(s.asset));
+            if let Source::Sample(s) = &c.source {
+                if !self.assets.contains(s.asset) {
+                    return Err(missing(s.asset));
+                }
+                limits::param_count(s.params.iter().len())?;
+                s.params.iter().try_for_each(|(_, v)| limits::param(v))?;
             }
         }
         let mut seen = HashSet::new();

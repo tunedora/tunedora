@@ -18,7 +18,7 @@ pub use id::{AssetId, ChannelId, ClipId, Id, InsertId, LaneId, NoteId, PatternId
 pub use notes::{Note, NoteList, NoteRef};
 pub use ordered::Ordered;
 pub use project::{
-    Asset, AudioClip, Channel, Clip, ClipSource, Color, Insert, Lane, Part, Pattern, PatternClip,
-    Project, SampleSource, Signature, Source,
+    Asset, AudioClip, Channel, Clip, ClipSource, Color, Insert, Lane, Params, Part, Pattern,
+    PatternClip, Project, SampleSource, Signature, Source,
 };
 pub use table::{Cost, Table};

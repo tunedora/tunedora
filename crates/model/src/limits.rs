@@ -54,6 +54,16 @@ pub fn gain(gain: f32) -> Result {
     range("gain", gain.into(), 0.0, MAX_GAIN.into())
 }
 
+/// 플러그인 노브. 범위는 플러그인만 안다. 저장할 수 있는 숫자인지만 본다
+pub fn param(value: f64) -> Result {
+    range("param", value, f64::MIN, f64::MAX)
+}
+
+/// 한 플러그인에서 만질 수 있는 노브의 수
+pub fn param_count(count: usize) -> Result {
+    range("param count", count as f64, 0.0, 65_536.0)
+}
+
 pub fn pan(pan: f32) -> Result {
     range("pan", pan.into(), -1.0, 1.0)
 }

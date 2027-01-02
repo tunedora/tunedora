@@ -270,6 +270,20 @@ impl Apply {
                 let swing = checked(swing, limits::swing_mix)?;
                 Box::new(move |c| c.swing = swing)
             }
+            ChannelSet::Param { id: param, value } => {
+                let value = checked(value, limits::param)?;
+                let now = self.draft.project().channels().get(id).map(|c| &c.source);
+                let Some(Source::Sample(s)) = now else {
+                    return Err(Fault::NoSample);
+                };
+                let new = usize::from(s.params.get(param).is_none());
+                limits::param_count(s.params.iter().len() + new)?;
+                Box::new(move |c| {
+                    if let Source::Sample(s) = &mut c.source {
+                        s.params.set(param, value);
+                    }
+                })
+            }
         };
         self.draft.channels().change(id, edit);
         Ok(())

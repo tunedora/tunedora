@@ -81,14 +81,40 @@ pub enum Source {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SampleSource {
     pub asset: AssetId,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub params: Params,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
 impl Source {
     pub fn sample(asset: AssetId) -> Self {
-        let extra = Extra::default();
-        Self::Sample(SampleSource { asset, extra })
+        Self::Sample(SampleSource {
+            asset,
+            params: Params::default(),
+            extra: Extra::default(),
+        })
+    }
+}
+
+/// 사람이 만진 플러그인 노브. 없는 것은 플러그인의 기본값이다.
+///
+/// 번호와 뜻은 플러그인이 정한다. 모르는 번호도 지우지 않는다.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Params(Arc<BTreeMap<u32, f64>>);
+
+impl Params {
+    pub fn get(&self, id: u32) -> Option<f64> {
+        self.0.get(&id).copied()
+    }
+
+    pub fn set(&mut self, id: u32, value: f64) {
+        Arc::make_mut(&mut self.0).insert(id, value);
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (u32, f64)> {
+        self.0.iter().map(|(id, value)| (*id, *value))
     }
 }
 

@@ -6,5 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+tunedora-abi.workspace = true
+tunedora-base.workspace = true
+tunedora-engine.workspace = true
+
 [lints]
 workspace = true

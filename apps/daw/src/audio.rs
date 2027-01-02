@@ -62,8 +62,13 @@ impl Waiting {
     /// 엔진을 넘기고 튼다
     pub fn start(self, core: EngineCore) -> Result<Running, String> {
         let _ = self.give.send(Box::new(core));
-        self.started.recv().map_err(|e| e.to_string())??;
-        Ok(self.running)
+        match self.started.recv().map_err(|e| e.to_string()).flatten() {
+            Ok(_) => Ok(self.running),
+            Err(reason) => {
+                self.running.stop();
+                Err(reason)
+            }
+        }
     }
 }
 
@@ -91,10 +96,11 @@ pub fn open_device(block: Block, spare: u32, faults: Faults) -> Result<Waiting, 
         let result = result.map(|()| port.opened());
         let _ = tell.send(result.map_err(|e| e.to_string()));
         drop((tell, given));
-        if failed {
-            return None;
-        }
-        let exit = device::run(&mut port, &mut core);
+        // 엔진에는 플러그인이 들어 있어서 어떻게 끝나든 메인이 돌려받아 버린다
+        let exit = match failed {
+            true => Exit::Stopped,
+            false => device::run(&mut port, &mut core),
+        };
         Some((core, exit))
     });
     let opened = started.recv().map_err(|e| e.to_string())??;

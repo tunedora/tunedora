@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+mod player;
+
+pub use player::{Playback, SamplePlayer};
 use std::sync::Arc;
 use std::time::Duration;
 use tunedora_base::midi::MidiMsg;
@@ -8,8 +11,8 @@ use tunedora_base::rt::RtScope;
 use tunedora_base::{Qpc, Sample};
 use tunedora_engine::device::{Lost, OutputPort, StreamClock, Wake};
 use tunedora_engine::{
-    BlockTime, Conductor, ControlMsg, EngineCore, MakeInstrument, MeterBoard, NoteEvent, NoteKind,
-    PlayMode, Playback, RtProcessor, SamplePlayer, TransportCmd,
+    BlockTime, Conductor, ControlMsg, EngineCore, EventKind, MakeInstrument, MeterBoard, NodeEvent,
+    PlayMode, Plugged, RtProcessor, TransportCmd,
 };
 use tunedora_model::{AssetId, PatternId, Project};
 
@@ -82,7 +85,12 @@ pub struct Rig {
 pub fn samplers() -> MakeInstrument {
     Box::new(|_, sound, rate| {
         let sound = Arc::clone(sound?);
-        Some(Box::new(SamplePlayer::new(sound, Playback::OneShot, 60, rate)) as _)
+        Some(Plugged::new(SamplePlayer::new(
+            sound,
+            Playback::OneShot,
+            60,
+            rate,
+        )))
     })
 }
 
@@ -175,10 +183,10 @@ struct Recorder {
 pub struct Log(Arc<std::sync::Mutex<(u64, Vec<Entry>)>>);
 
 /// 어느 악기가 언제 무엇을 받았나
-type Entry = (u32, u64, NoteEvent);
+type Entry = (u32, u64, NodeEvent);
 
 impl RtProcessor for Recorder {
-    fn process(&mut self, audio: &mut [[f32; 2]], events: &[NoteEvent]) {
+    fn process(&mut self, audio: &mut [[f32; 2]], events: &[NodeEvent]) {
         let mut log = self.log.0.lock().unwrap();
         for e in events {
             log.1.push((self.who, self.now + u64::from(e.at), *e));
@@ -201,7 +209,7 @@ impl Log {
         Box::new(move |_, _, _| {
             who += 1;
             let (now, log) = (0, log.clone());
-            Some(Box::new(Recorder { who, now, log }) as _)
+            Some(Plugged::new(Recorder { who, now, log }))
         })
     }
 
@@ -220,13 +228,14 @@ impl Log {
         for (who, at, e) in self.entries().into_iter().filter(|e| e.1 >= from) {
             let (who, at) = ((who, e.id), at - from);
             match e.kind {
-                NoteKind::On { key, .. } => notes.push((who, (at, None, key))),
-                NoteKind::Off => {
+                EventKind::On { key, .. } => notes.push((who, (at, None, key))),
+                EventKind::Off { .. } => {
                     let open = |n: &&mut ((u32, u32), Played)| n.0 == who && n.1.1.is_none();
                     if let Some(note) = notes.iter_mut().find(open) {
                         note.1.1 = Some(at);
                     }
                 }
+                EventKind::Param(_) => {}
             }
         }
         let mut notes: Vec<Played> = notes.into_iter().map(|n| n.1).collect();

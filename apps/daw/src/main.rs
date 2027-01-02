@@ -16,6 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tunedora_app::rack::Rack;
 use tunedora_base::midi::MidiMsg;
 use tunedora_base::ring::{Consumer, Producer, ring};
 use tunedora_base::{Qpc, Sample};
@@ -85,6 +86,7 @@ struct App<'a> {
     watch: DefaultWatch,
     seen_defaults: u32,
     demo: Demo,
+    rack: Rack,
     kick: Arc<Sample>,
     conductor: Option<Conductor>,
     keyboard: Option<Producer<MidiMsg>>,
@@ -107,12 +109,13 @@ impl<'a> App<'a> {
     fn new(args: &'a Args, kick: Sample) -> Result<Self, String> {
         let com = Com::enter().map_err(|e| e.to_string())?;
         let watch = DefaultWatch::new().map_err(|e| e.to_string())?;
-        let demo = song::demo(args.tempo.bpm(), &kick, args.keys).map_err(|e| e.to_string())?;
+        let demo = song::demo(args.tempo.bpm(), &kick).map_err(|e| e.to_string())?;
         Ok(Self {
             args,
             watch,
             seen_defaults: 0,
             demo,
+            rack: Rack::open().map_err(|e| format!("{e:?}"))?,
             kick: Arc::new(kick),
             conductor: None,
             keyboard: None,
@@ -216,7 +219,7 @@ impl<'a> App<'a> {
         let inputs = [keyboard_rx, midi_rx].into();
         let meters = Arc::clone(&self.meters);
         let (mut conductor, mut core) =
-            Conductor::new(project, rate, inputs, meters, song::instruments());
+            Conductor::new(project, rate, inputs, meters, self.rack.instruments());
         conductor.add_sound(self.demo.kick, Arc::clone(&self.kick));
         conductor.send(ControlMsg::Keys(Some(self.demo.keys)));
         conductor.tick();

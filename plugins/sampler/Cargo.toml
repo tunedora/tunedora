@@ -6,5 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# 배포하는 `.clap`에서만 켠다. DAW에 함께 링크하면 플러그인마다 같은 이름이 겹친다
+clap-export = []
+
+[dependencies]
+tunedora-dsp.workspace = true
+tunedora-sdk.workspace = true
+
 [lints]
 workspace = true

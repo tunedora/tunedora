@@ -23,7 +23,7 @@ pub const BAD_FILE: &str = "{path} 파일을 읽을 수 없습니다: {reason}";
 
 pub const BAD_LOG: &str = "{path} 파일에 기록을 쓸 수 없습니다: {reason}";
 
-const OPTIONS: [(&str, &str); 11] = [
+const OPTIONS: [(&str, &str); 10] = [
     ("--bpm 124", "BPM을 설정합니다(10~999, 기본 124)."),
     (
         "--block default|min|N",
@@ -36,10 +36,6 @@ const OPTIONS: [(&str, &str); 11] = [
     (
         "--kick FILE",
         "Kick으로 사용할 WAV 또는 FLAC 파일을 지정합니다.",
-    ),
-    (
-        "--keys kick|tone",
-        "건반 소리를 선택합니다. kick은 Kick을 음에 맞춰 재생하고, tone은 누르는 동안 이어지는 소리를 냅니다.",
     ),
     (
         "--seconds N",
