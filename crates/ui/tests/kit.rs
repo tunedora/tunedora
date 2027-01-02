@@ -1,7 +1,7 @@
 //! 부품을 이름으로 찾아 사람처럼 만진다. 창은 쓰지 않는다.
 
 use tunedora_platform::screen::{
-    Button, Event, Font, Fonts, Key, Mods, Point, Rect, Scene, Typeface,
+    Button, Event, Font, Fonts, Key, Mods, Point, Rect, Scene, Typeface, Weight,
 };
 use tunedora_ui::kit::{
     Clip, ClipAct, Id, Inside, Kit, Knob, Look, Node, Part, Step, StepAct, Turn, Ui, theme,
@@ -580,20 +580,28 @@ fn numbers_keep_their_width() {
     assert!(width("AV", theme::BODY) < apart - 0.2);
 }
 
-/// 깔려 있는 글꼴이 아니라 프로그램에 넣은 글꼴로 그린다
+/// 세 굵기가 다 들어 있고, 6과 9는 8과 구별되는 곧은 모양이다
 #[test]
-fn our_own_typeface_is_used() {
-    let wrong = Typeface {
-        family: "Segoe UI",
+fn typeface_has_what_we_chose() {
+    let mut fonts = Fonts::new(&theme::TYPEFACE).unwrap();
+    let mut width = |text: &str, weight| {
+        let font = Font {
+            weight,
+            ..theme::BODY
+        };
+        fonts.line(text, font, None).width
+    };
+    for text in ["Sidechain", "둥근 베이스"] {
+        let [a, b, c] = [Weight::Regular, Weight::Medium, Weight::Bold].map(|w| width(text, w));
+        assert!(a != b && b != c, "{text} {a} {b} {c}");
+    }
+    let plain = Typeface {
+        features: &[],
         ..theme::TYPEFACE
     };
-    assert!(Fonts::new(&wrong).is_err(), "넣은 파일에서만 찾는다");
-
-    // 한글도 그 글꼴로 쓴다. Windows의 한글 글꼴과는 폭이 다르다
-    let text = "보컬 찹 둥근 베이스";
-    let mut fonts = Fonts::new(&theme::TYPEFACE).unwrap();
-    let mut system = Fonts::new(&Typeface::SYSTEM).unwrap();
-    let ours = fonts.line(text, theme::BODY, None).width;
-    let theirs = system.line(text, theme::BODY, None).width;
-    assert!((ours - theirs).abs() > 0.5, "{ours} {theirs}");
+    let mut plain = Fonts::new(&plain).unwrap();
+    for digit in ["6", "9"] {
+        let round = plain.line(digit, theme::BODY, None).width;
+        assert!(width(digit, Weight::Regular) < round - 0.1, "{digit}");
+    }
 }

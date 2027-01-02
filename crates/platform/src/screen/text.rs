@@ -7,8 +7,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory5, IDWriteFontCollection, IDWriteFontCollection1, IDWriteInMemoryFontFileLoader,
-    IDWriteTextFormat, IDWriteTextLayout, IDWriteTextLayout1, IDWriteTypography,
+    IDWriteFactory5, IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, IDWriteTextFormat,
+    IDWriteTextLayout, IDWriteTextLayout1, IDWriteTypography,
 };
 use windows::core::{HSTRING, IUnknown, Interface, Result, w};
 
@@ -108,16 +108,17 @@ struct Own {
 
 impl Own {
     fn load(factory: &IDWriteFactory5, typeface: &Typeface) -> Result<Self> {
-        // SAFETY: 파일의 내용은 부르는 동안 살아 있다. 주인을 주지 않았으므로 DirectWrite가 베껴 간다
+        // SAFETY: 파일의 내용은 프로그램이 끝날 때까지 있다. 그래서 주인으로 아무것이나 주어 베끼지 않게 한다
         unsafe {
             let loader = factory.CreateInMemoryFontFileLoader()?;
             factory.RegisterFontFileLoader(&loader)?;
             let gather = || {
+                let owner = factory.cast::<IUnknown>()?;
                 let builder = factory.CreateFontSetBuilder()?;
                 for file in typeface.files {
                     let (data, size) = (file.as_ptr().cast(), file.len() as u32);
-                    let none = None::<&IUnknown>;
-                    let file = loader.CreateInMemoryFontFileReference(factory, data, size, none)?;
+                    let file =
+                        loader.CreateInMemoryFontFileReference(factory, data, size, &owner)?;
                     builder.AddFontFile(&file)?;
                 }
                 let fonts = factory.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
@@ -282,17 +283,13 @@ impl Fonts {
             Weight::Medium => 500,
             Weight::Bold => 600,
         });
-        let own = self
-            .own
-            .as_ref()
-            .map(|o| o.fonts.cast::<IDWriteFontCollection>());
-        let own = own.and_then(Result::ok);
+        let own = self.own.as_ref().map(|o| &*o.fonts);
         // SAFETY: 이름은 끝이 0인 글이다. 이 글꼴에 없는 글자는 Windows가 알맞은 것을 찾는다
         let format = unsafe {
             let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
             let format = self.factory.CreateTextFormat(
                 &self.family,
-                own.as_ref(),
+                own,
                 weight,
                 style,
                 stretch,
@@ -367,6 +364,33 @@ mod tests {
         weight: Weight::Regular,
         tabular: false,
     };
+
+    /// 같은 이름의 글꼴이 컴퓨터에 깔려 있어도 넣은 것으로 그린다
+    #[test]
+    fn given_files_win_over_installed_ones() {
+        let typeface = Typeface {
+            family: "Pretendard",
+            files: &[include_bytes!(
+                "../../../../assets/fonts/Pretendard-Regular.otf"
+            )],
+            features: &[],
+        };
+        let mut f = Fonts::new(&typeface).unwrap();
+        let format = f.format(BODY);
+        let ours: IUnknown = f.own.as_ref().unwrap().fonts.cast().unwrap();
+        // SAFETY: 모양에서 모음을 꺼내 보기만 한다
+        let used: IUnknown = unsafe { format.GetFontCollection() }
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert!(used == ours);
+
+        let wrong = Typeface {
+            family: "Segoe UI",
+            ..typeface
+        };
+        assert!(Fonts::new(&wrong).is_err(), "넣은 파일에서만 찾는다");
+    }
 
     #[test]
     fn hangul_and_latin_share_one_line() {
