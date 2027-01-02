@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 tunedora-base.workspace = true
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

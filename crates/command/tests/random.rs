@@ -3,12 +3,11 @@
 mod common;
 
 use common::{A, B, asset, executor, note, run, user};
-use std::collections::HashSet;
 use tunedora_base::{Flicks, Ticks};
 use tunedora_command::{
     ChannelSet, ClipSet, Command, Executor, InsertSet, NewSource, PatternSet, Ref,
 };
-use tunedora_model::{ClipSource, Id, LaneId, Project, Source};
+use tunedora_model::{Id, LaneId, Project};
 
 struct Dice(u64);
 
@@ -82,7 +81,7 @@ fn any_command(d: &mut Dice, p: &Project) -> Command {
             let mut remove = vec![];
             if let (Ref::Id(p_id), Ref::Id(c_id)) = (pattern, channel) {
                 let part = p.patterns().get(p_id).and_then(|p| p.parts.get(c_id));
-                let notes = part.iter().flat_map(|p| p.notes.iter());
+                let notes = part.iter().flat_map(|p| p.notes().iter());
                 remove = notes
                     .filter(|_| d.roll(3) == 0)
                     .map(|n| n.place())
@@ -142,40 +141,15 @@ fn any_command(d: &mut Dice, p: &Project) -> Command {
 
 /// 어떤 명령 뒤에도 지켜져야 하는 것
 fn check(p: &Project) {
-    let inserts = p.inserts();
-    assert_eq!(inserts.iter().count(), inserts.len());
+    p.check().unwrap();
+    assert!(Project::from_json(&p.to_json().unwrap()).unwrap() == *p);
     assert_eq!(p.channels().iter().count(), p.channels().len());
-    for (id, i) in inserts.iter() {
-        assert!(i.out.is_none_or(|o| inserts.contains(o)));
-        let road: Vec<_> = p.route(id).collect();
-        let once: HashSet<_> = road.iter().collect();
-        assert!(once.len() == road.len() && road.len() <= inserts.len());
-        // 길이 끝나는 곳은 마스터이거나 아무 데도 보내지 않는 칸이다
-        let end = inserts.get(*road.last().unwrap()).unwrap();
-        assert!(end.out.is_none());
-    }
-    assert!(inserts.get(p.master()).unwrap().out.is_none());
-    for (_, c) in p.channels().iter() {
-        assert!(c.out.is_none_or(|o| inserts.contains(o)));
-        if let Source::Sample(a) = c.source {
-            assert!(p.assets().contains(a));
-        }
-    }
-    let mut ids = HashSet::new();
+    assert_eq!(p.inserts().iter().count(), p.inserts().len());
     for (_, pattern) in p.patterns().iter() {
-        for (channel, part) in pattern.parts.iter() {
-            assert!(p.channels().contains(*channel) && !part.notes.is_empty());
-            assert!(part.notes.iter().is_sorted_by_key(|n| n.place()));
-            ids.clear();
-            assert!(part.notes.iter().all(|n| ids.insert(n.id)));
+        for (_, part) in pattern.parts.iter() {
+            assert!(!part.notes().is_empty());
+            assert!(part.notes().iter().is_sorted_by_key(|n| n.place()));
         }
-    }
-    for (_, c) in p.clips().iter() {
-        assert!(p.lanes().contains(c.lane));
-        assert!(match &c.source {
-            ClipSource::Pattern(x) => p.patterns().contains(x.pattern),
-            ClipSource::Audio(x) => p.channels().contains(x.channel),
-        });
     }
 }
 

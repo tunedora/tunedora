@@ -32,6 +32,13 @@ impl<K: PartialEq, V: PartialEq> PartialEq for Ordered<K, V> {
     }
 }
 
+impl<K, V> Ordered<K, V> {
+    /// `order`에는 `items`의 번호가 꼭 한 번씩 있어야 한다
+    pub(crate) fn from_parts(items: Table<K, V>, order: Arc<[K]>) -> Self {
+        Self { items, order }
+    }
+}
+
 impl<K: Copy + Ord, V> Ordered<K, V> {
     /// 정한 차례대로
     pub fn iter(&self) -> impl Iterator<Item = (K, &V)> {
