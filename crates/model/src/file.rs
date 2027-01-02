@@ -91,6 +91,8 @@ struct Song {
     next_id: u64,
     bpm: f64,
     signature: Signature,
+    #[serde(default, skip_serializing_if = "is_default")]
+    swing: f32,
     master: InsertId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     channels: Vec<Row<ChannelId, Channel>>,
@@ -134,6 +136,7 @@ impl Project {
             next_id: self.next_id,
             bpm: self.tempo.bpm(),
             signature: self.signature,
+            swing: self.swing,
             master: self.master,
             channels: rows(self.channels.iter()),
             patterns: rows(self.patterns.iter()),
@@ -178,6 +181,7 @@ impl Project {
                 got: song.bpm,
             }))?,
             signature: song.signature,
+            swing: song.swing,
             next_id: 0,
             minor: song.format[1],
             extra: song.extra,

@@ -1,11 +1,12 @@
-//! 합격 기준 5. 누르고 떼고, 누른 채 정지와 패닉, 미디 입력이 사라지기.
+//! 건반으로 치기. 누르고 떼고, 누른 채 정지와 패닉, 미디 입력이 사라지기.
 
 mod common;
 
-use common::{Rig, rig};
+use common::{Rig, asset, song, steady};
 use tunedora_base::Qpc;
 use tunedora_base::midi::MidiMsg;
-use tunedora_engine::{BlockTime, ControlMsg, TransportCmd};
+use tunedora_engine::{ControlMsg, Playback, SamplePlayer, TransportCmd};
+use tunedora_model::{ChannelId, Project};
 
 const BLOCK_NS: i64 = 10_000_000;
 
@@ -14,12 +15,35 @@ struct Hands {
     block: i64,
 }
 
+/// 누르는 동안 이어지는 소리를 내는 채널 둘. 둘째에는 박마다 치는 패턴이 있다
+fn two_channels() -> Project {
+    let channel =
+        |id| format!(r#"{{"id":{id},"name":"c","out":1,"source":{{"kind":"sample","asset":5}}}}"#);
+    let rest = format!(
+        r#","assets":[{}],"channels":[{},{}],
+        "patterns":[{{"id":20,"name":"p","len":40320,"parts":[{{"id":11,"notes":[
+            {{"id":1,"at":0,"len":20000,"key":60,"vel":0.5}}]}}]}}]"#,
+        asset(5),
+        channel(10),
+        channel(11)
+    );
+    song(124.0, "", &rest)
+}
+
 impl Hands {
     fn new() -> Self {
-        let mut hands = Self {
-            rig: rig(48_000, 124.0),
-            block: 0,
+        let make = |_: &_, sound: Option<&_>, rate| {
+            let sound = std::sync::Arc::clone(sound?);
+            Some(Box::new(SamplePlayer::new(sound, Playback::Loop, 60, rate)) as _)
         };
+        let mut rig = Rig::new(&two_channels(), 48_000, Box::new(make));
+        rig = rig.with_sound(5, &steady(48_000, 64, 1.0));
+        rig.now = Qpc(0);
+        rig = rig.ready();
+        rig.send(ControlMsg::Keys(Some(ChannelId(10))));
+        // 블록이 딱 떨어지는 때부터 센다
+        let block = rig.now.0 / BLOCK_NS + 1;
+        let mut hands = Self { rig, block };
         hands.turn();
         hands
     }
@@ -31,12 +55,9 @@ impl Hands {
     }
 
     fn turn(&mut self) -> Vec<f32> {
-        let mut out = vec![0.0; 960];
-        let start = Qpc(self.block * BLOCK_NS);
-        let heard = Some(start.plus_frames(1200, 48_000));
-        self.rig.core.fill(&mut out, 2, BlockTime { start, heard });
+        self.rig.now = Qpc(self.block * BLOCK_NS);
         self.block += 1;
-        out.chunks_exact(2).map(|f| f[0]).collect()
+        self.rig.block(480)
     }
 
     fn silent_after_fade(&mut self) -> bool {
@@ -100,17 +121,37 @@ fn press_and_release_in_one_block_still_sounds() {
 #[test]
 fn stop_keeps_held_keys_and_panic_does_not() {
     let mut h = Hands::new();
-    let play = ControlMsg::Transport(TransportCmd::Play);
-    h.rig.control.push(play).unwrap();
+    h.rig.transport(TransportCmd::Mode(common::PATTERN));
+    h.rig.transport(TransportCmd::Play);
     h.send(0.0, ON);
     h.turn();
     assert_eq!(h.notes(), 2);
-    h.rig.control.push(ControlMsg::Stop).unwrap();
+    h.rig.transport(TransportCmd::Stop);
     assert!(h.turn().iter().all(|s| *s != 0.0));
     assert_eq!(h.notes(), 1);
-    h.rig.control.push(ControlMsg::Panic).unwrap();
+    h.rig.send(ControlMsg::Panic);
     assert!(h.silent_after_fade());
     assert_eq!(h.notes(), 0);
+    // 패닉 뒤에도 칠 수 있다
+    h.turn();
+    h.send(0.0, ON);
+    assert!(h.turn().iter().all(|s| *s == 1.0));
+}
+
+#[test]
+fn letting_go_after_choosing_another_channel() {
+    let mut h = Hands::new();
+    h.send(0.0, ON);
+    h.turn();
+    h.rig.send(ControlMsg::Keys(Some(ChannelId(11))));
+    h.send(0.0, ON);
+    h.turn();
+    assert_eq!(h.notes(), 2);
+    h.send(0.0, OFF);
+    h.send(0.0, OFF);
+    h.turn();
+    assert_eq!(h.notes(), 0);
+    assert!(h.silent_after_fade());
 }
 
 #[test]
@@ -121,10 +162,10 @@ fn unplugging_the_keyboard_releases_its_keys() {
     }
     h.turn();
     assert_eq!(h.notes(), 10);
-    h.rig.control.push(ControlMsg::InputGone(1)).unwrap();
+    h.rig.send(ControlMsg::InputGone(1));
     h.turn();
     assert_eq!(h.notes(), 10);
-    h.rig.control.push(ControlMsg::InputGone(0)).unwrap();
+    h.rig.send(ControlMsg::InputGone(0));
     assert!(h.silent_after_fade());
     assert_eq!(h.notes(), 0);
 }
@@ -147,7 +188,7 @@ fn a_flood_of_keys_ends_clean() {
     }
     h.turn();
     assert_eq!(h.notes(), 256);
-    h.rig.control.push(ControlMsg::Panic).unwrap();
+    h.rig.send(ControlMsg::Panic);
     h.turn();
     assert!(h.silent_after_fade());
     assert_eq!(h.notes(), 0);
@@ -190,12 +231,12 @@ fn all_notes_off_catches_notes_from_the_same_block() {
 fn unplugging_drops_keys_that_were_not_read_yet() {
     let mut h = Hands::new();
     h.send(1.0, ON);
-    h.rig.control.push(ControlMsg::InputGone(0)).unwrap();
+    h.rig.send(ControlMsg::InputGone(0));
     assert!(gone(&mut h));
     // 블록을 넘어 미뤄 둔 것도 버린다
     h.send(12.0, ON);
     h.turn();
-    h.rig.control.push(ControlMsg::InputGone(0)).unwrap();
+    h.rig.send(ControlMsg::InputGone(0));
     assert!(gone(&mut h));
 }
 
@@ -213,20 +254,18 @@ fn a_key_after_the_block_began_waits_for_the_next_one() {
 fn blocks_longer_than_the_engine_keep_the_delay_steady() {
     const FRAMES: usize = 1920; // 192kHz에서 10ms
     for at in [0, 500, 895, 1023, 1024, 1500, 1919] {
-        let mut r = rig(192_000, 124.0);
-        let mut out = vec![0.0; FRAMES * 2];
-        let mut block = |r: &mut Rig, n: i64| {
-            let start = Qpc(n * BLOCK_NS);
-            r.core.fill(&mut out, 2, BlockTime { start, heard: None });
-            out.chunks_exact(2).position(|f| f[0] != 0.0)
-        };
-        assert_eq!(block(&mut r, 1), None);
+        let mut h = Hands::new();
+        h.rig.now = Qpc(1000 * BLOCK_NS);
+        h.rig.rate = 48_000;
+        let found = |r: &mut Rig| r.block(FRAMES).iter().position(|s| *s != 0.0);
+        assert_eq!(found(&mut h.rig), None);
+        let begun = h.rig.now.plus_frames(at - FRAMES as i64, 48_000);
         let msg = MidiMsg {
-            at: Qpc(BLOCK_NS).plus_frames(at, 192_000),
+            at: begun,
             bytes: ON,
         };
-        r.keys.push(msg).unwrap();
-        let found = block(&mut r, 2).unwrap() as i64;
+        h.rig.keys.push(msg).unwrap();
+        let found = found(&mut h.rig).unwrap() as i64;
         assert!((found - at).abs() <= 1, "{at} -> {found}");
     }
 }
@@ -255,8 +294,8 @@ fn whatever_is_played_ends_in_silence() {
                 }
             }
             match dice(40) {
-                0 => h.rig.control.push(ControlMsg::Panic).unwrap(),
-                1 => h.rig.control.push(ControlMsg::InputGone(0)).unwrap(),
+                0 => h.rig.send(ControlMsg::Panic),
+                1 => h.rig.send(ControlMsg::InputGone(0)),
                 2 => h.send(ms, [0xb0, 123, 0]),
                 3 => h.block += 3,
                 _ => {}

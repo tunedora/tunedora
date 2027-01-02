@@ -28,6 +28,7 @@ pub struct Project {
     pub(crate) assets: Table<AssetId, Asset>,
     pub(crate) tempo: Tempo,
     pub(crate) signature: Signature,
+    pub(crate) swing: f32,
     pub(crate) extra: Extra,
 }
 
@@ -61,6 +62,9 @@ pub struct Channel {
     pub pan: f32,
     #[serde(default, skip_serializing_if = "is_default")]
     pub muted: bool,
+    /// 곡의 스윙에 곱하는 값
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub swing: f32,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -272,6 +276,7 @@ impl Project {
             assets: Table::default(),
             tempo: Tempo::HOUSE,
             signature: Signature { beats: 4, unit: 4 },
+            swing: 0.0,
             extra: Extra::default(),
         }
     }
@@ -318,6 +323,11 @@ impl Project {
         self.signature
     }
 
+    /// 0이 곧은 박이다. 노트는 옮기지 않고 재생할 때 건다
+    pub fn swing(&self) -> f32 {
+        self.swing
+    }
+
     /// 이 인서트에서 마지막까지 거치는 길. 자기 자신부터다
     pub fn route(&self, from: InsertId) -> impl Iterator<Item = InsertId> {
         // 순환은 `command`가 막는다. 그래도 끝없이 돌지는 않게 한다
@@ -343,6 +353,7 @@ impl PartialEq for Project {
             && self.assets == o.assets
             && self.tempo == o.tempo
             && self.signature == o.signature
+            && self.swing == o.swing
             && self.extra == o.extra
     }
 }
@@ -357,6 +368,7 @@ impl Default for Channel {
             gain: 1.0,
             pan: 0.0,
             muted: false,
+            swing: 1.0,
             extra: Extra::default(),
         }
     }

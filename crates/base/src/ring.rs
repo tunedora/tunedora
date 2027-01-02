@@ -58,6 +58,13 @@ pub fn ring<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
 }
 
 impl<T: Send> Producer<T> {
+    /// 지금 넣을 수 있는 수. 소비자가 꺼내면 더 늘 수 있다
+    pub fn free(&self) -> usize {
+        let q = &*self.0;
+        let used = q.tail.0.load(Ordering::Relaxed);
+        q.slots.len() - used.wrapping_sub(q.head.0.load(Ordering::Acquire))
+    }
+
     /// 가득 차 있으면 넣지 못한 값을 돌려준다
     pub fn push(&mut self, value: T) -> Result<(), T> {
         let q = &*self.0;
@@ -119,8 +126,9 @@ mod tests {
         for n in 0..4 {
             tx.push(n).unwrap();
         }
-        assert_eq!(tx.push(9), Err(9));
+        assert_eq!((tx.push(9), tx.free()), (Err(9), 0));
         assert_eq!(rx.drain().collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert_eq!(tx.free(), 4);
         tx.push(5).unwrap();
         assert!(!rx.is_empty());
         assert_eq!(rx.drain().next(), Some(5));

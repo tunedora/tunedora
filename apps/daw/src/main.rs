@@ -4,21 +4,23 @@ mod args;
 mod audio;
 mod keys;
 mod report;
+mod song;
 mod text;
 
-use args::{Args, KeySound};
-use audio::{Running, Start};
+use args::Args;
+use audio::Running;
 use keys::Action;
+use song::Demo;
 use std::io::{IsTerminal, Write, stdout};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tunedora_base::midi::MidiMsg;
-use tunedora_base::ring::{Producer, ring};
+use tunedora_base::ring::{Consumer, Producer, ring};
 use tunedora_base::{Qpc, Sample};
 use tunedora_engine::device::Exit;
-use tunedora_engine::{ControlMsg, EngineCore, MeterBoard, Plan, Playback, Setup, TransportCmd};
+use tunedora_engine::{Conductor, ControlMsg, EngineCore, MeterBoard, TransportCmd};
 use tunedora_platform::audio::{Com, DefaultWatch};
 use tunedora_platform::console::{Console, use_utf8};
 use tunedora_platform::midi::{self, MidiInput};
@@ -29,9 +31,6 @@ use tunedora_platform::now;
 static ALLOC: tunedora_base::rt::CheckedAlloc = tunedora_base::rt::CheckedAlloc;
 
 const KICK: &[u8] = include_bytes!("../../../assets/samples/kick.wav");
-const KICK_KEY: u8 = 36;
-/// 컴퓨터 키보드의 Z가 내는 음. 여기서 킥이 원래 높이로 난다
-const LIVE_KEY: u8 = 48;
 /// 기록할 블록 수. 10ms 블록으로 40분이 넘는다
 const LOG_BLOCKS: usize = 1 << 18;
 /// 미디 입력이 쓰는 큐의 번호. 0번은 컴퓨터 키보드다
@@ -52,7 +51,7 @@ fn main() -> ExitCode {
         || tunedora_media::read_bytes(KICK),
         |path| tunedora_media::read_file(Path::new(path)),
     ) {
-        Ok(sample) => Arc::new(sample),
+        Ok(sample) => sample,
         Err(e) => {
             let path = args.kick.as_deref().unwrap_or_default();
             let words = [("path", path), ("reason", &e.to_string())];
@@ -81,86 +80,56 @@ fn fail(code: u8, message: &str) -> ExitCode {
     ExitCode::from(code)
 }
 
-/// 누르는 동안 되풀이할 소리. 한 바퀴가 440Hz다
-fn tone() -> Sample {
-    let wave = |n: u32| {
-        let x = f64::from(n) / 100.0 * std::f64::consts::TAU;
-        ((x.sin() + 0.3 * (2.0 * x).sin() + 0.12 * (3.0 * x).sin()) * 0.3) as f32
-    };
-    Sample {
-        rate: 44_000,
-        frames: (0..100).map(|n| [wave(n); 2]).collect(),
-    }
-}
-
 struct App<'a> {
     args: &'a Args,
     watch: DefaultWatch,
     seen_defaults: u32,
-    control: Producer<ControlMsg>,
-    keyboard: Producer<MidiMsg>,
+    demo: Demo,
+    kick: Arc<Sample>,
+    conductor: Option<Conductor>,
+    keyboard: Option<Producer<MidiMsg>>,
     midi: Option<MidiInput>,
     /// 열 때 이름이 같던 미디 입력의 수. 줄면 어느 것이 뽑혔는지 알 수 없다
     midi_twins: usize,
     midi_lost: u32,
     meters: Arc<MeterBoard>,
-    engine: Engine,
+    /// 소리를 내는 중이 아니면 없다
+    running: Option<Running>,
+    /// 마지막으로 돌려받은 엔진. 잰 것이 들어 있다
+    last: Option<Box<EngineCore>>,
+    /// 오디오 스레드가 죽었다
+    dead: bool,
     /// 위의 COM 객체가 모두 사라진 뒤에 닫아야 한다
     _com: Com,
 }
 
-/// 엔진은 늘 한 곳에만 있다. 오디오 스레드가 들고 있거나 메인이 들고 있다
-enum Engine {
-    Running(Running),
-    Resting(Box<EngineCore>),
-    Moving,
-}
-
 impl<'a> App<'a> {
-    fn new(args: &'a Args, kick: Arc<Sample>) -> Result<Self, String> {
+    fn new(args: &'a Args, kick: Sample) -> Result<Self, String> {
         let com = Com::enter().map_err(|e| e.to_string())?;
         let watch = DefaultWatch::new().map_err(|e| e.to_string())?;
-        let (control, control_rx) = ring(1024);
-        let (keyboard, keyboard_rx) = ring(1024);
-        let (_, midi_rx) = ring(1);
-        let meters = Arc::new(MeterBoard::default());
-        let live = match args.keys {
-            KeySound::Kick => (Arc::clone(&kick), LIVE_KEY, Playback::OneShot),
-            KeySound::Tone => (Arc::new(tone()), 69, Playback::Loop),
-        };
-        let mut core = EngineCore::new(Setup {
-            rate: 48_000, // 장치를 열면 그 값으로 바뀐다
-            tempo: args.tempo,
-            plan: Plan::every_beat(KICK_KEY),
-            pattern: (kick, KICK_KEY),
-            live,
-            control: control_rx,
-            inputs: [keyboard_rx, midi_rx].into(),
-            meters: Arc::clone(&meters),
-        });
-        if args.log.is_some() {
-            core.stats.blocks.reserve_exact(LOG_BLOCKS);
-        }
+        let demo = song::demo(args.tempo.bpm(), &kick, args.keys).map_err(|e| e.to_string())?;
         Ok(Self {
             args,
             watch,
             seen_defaults: 0,
-            control,
-            keyboard,
+            demo,
+            kick: Arc::new(kick),
+            conductor: None,
+            keyboard: None,
             midi: None,
             midi_twins: 0,
             midi_lost: 0,
-            meters,
-            engine: Engine::Resting(Box::new(core)),
+            meters: Arc::new(MeterBoard::default()),
+            running: None,
+            last: None,
+            dead: false,
             _com: com,
         })
     }
 
     fn run(mut self, console: Option<Console>) -> ExitCode {
-        // 장치를 못 열어도 큐에 남아 있다가, 다시 열면 튼다
-        let _ = self.control.push(ControlMsg::Transport(TransportCmd::Play));
         self.start();
-        if matches!(self.engine, Engine::Resting(_)) && console.is_none() {
+        if self.running.is_none() && console.is_none() {
             return ExitCode::FAILURE;
         }
         if console.is_some() {
@@ -191,6 +160,9 @@ impl<'a> App<'a> {
                 }
                 None => std::thread::sleep(tick),
             }
+            if let Some(conductor) = &mut self.conductor {
+                conductor.tick();
+            }
             if settled.is_none() && began.elapsed() >= report::SETTLE {
                 settled = Some(self.meters.underruns());
             }
@@ -199,19 +171,18 @@ impl<'a> App<'a> {
                 self.look_around();
                 self.show_status();
             }
-            match self.engine {
-                // 오디오 스레드가 죽어서 엔진을 잃었다. 까닭은 그 스레드가 이미 적었다
-                Engine::Moving => break,
-                Engine::Resting(_) if console.is_none() => break,
-                _ => {}
+            // 죽은 까닭은 그 스레드가 이미 적었다
+            if self.dead || (self.running.is_none() && console.is_none()) {
+                break;
             }
         }
         // 키를 받을 사람이 없는데 장치를 잃었으면 부탁받은 시간을 채우지 못한 것이다
-        let whole = console.is_some() || matches!(self.engine, Engine::Running(_));
+        let whole = console.is_some() || self.running.is_some();
         drop(console);
         clear_line();
         let lost = self.midi.as_ref().map_or(0, MidiInput::lost);
-        let Some(core) = self.stop() else {
+        self.stop();
+        let Some(core) = self.last.take().filter(|_| !self.dead) else {
             return ExitCode::FAILURE;
         };
         report::print(&core, &self.meters, settled, lost);
@@ -230,45 +201,58 @@ impl<'a> App<'a> {
 
     /// 지금의 기본 장치와, 열리는 첫 미디 입력을 연다
     fn start(&mut self) {
-        let Engine::Resting(mut core) = std::mem::replace(&mut self.engine, Engine::Moving) else {
-            return;
-        };
         self.seen_defaults = self.watch.changes();
-        self.open_midi(&mut core);
-        self.engine = match audio::start(
-            core,
-            self.args.block,
-            self.args.spare,
-            self.args.faults.clone(),
-        ) {
-            Start::Running(running) => {
-                let o = &running.opened;
-                say(&report::device(o));
-                if let Some(want) = self
-                    .args
-                    .block
-                    .wanted(&o.periods)
-                    .filter(|w| *w != o.period)
-                {
-                    let words = [
-                        ("want", &*want.to_string()),
-                        ("got", &*o.period.to_string()),
-                    ];
-                    say(&text::fill(text::BLOCK_OTHER, &words));
-                }
-                if self.meters.no_priority() {
-                    say(text::NO_PRIORITY);
-                }
-                Engine::Running(running)
-            }
-            Start::Failed(core, reason) => {
-                say(&text::fill(text::OPEN_FAILED, &[("reason", &reason)]));
-                Engine::Resting(core)
+        let (args, faults) = (self.args, self.args.faults.clone());
+        let waiting = match audio::open_device(args.block, args.spare, faults) {
+            Ok(waiting) => waiting,
+            Err(reason) => {
+                return say(&text::fill(text::OPEN_FAILED, &[("reason", &reason)]));
             }
         };
+        let rate = waiting.rate();
+        let (keyboard, keyboard_rx) = ring(1024);
+        let midi_rx = self.open_midi();
+        let project = self.demo.project.clone();
+        let inputs = [keyboard_rx, midi_rx].into();
+        let meters = Arc::clone(&self.meters);
+        let (mut conductor, mut core) =
+            Conductor::new(project, rate, inputs, meters, song::instruments());
+        conductor.add_sound(self.demo.kick, Arc::clone(&self.kick));
+        conductor.send(ControlMsg::Keys(Some(self.demo.keys)));
+        conductor.tick();
+        match &self.last {
+            // 틀던 자리에서 이어 간다. 멈춰 있었으면 멈춘 채다
+            Some(old) => core.resume(old),
+            None => conductor.transport(TransportCmd::Play),
+        }
+        if args.log.is_some() {
+            core.stats.blocks.reserve_exact(LOG_BLOCKS);
+        }
+        let running = match waiting.start(core) {
+            Ok(running) => running,
+            Err(reason) => {
+                return say(&text::fill(text::OPEN_FAILED, &[("reason", &reason)]));
+            }
+        };
+        let o = &running.opened;
+        say(&report::device(o));
+        let want = args.block.wanted(&o.periods);
+        if let Some(want) = want.filter(|w| *w != o.period) {
+            let words = [
+                ("want", &*want.to_string()),
+                ("got", &*o.period.to_string()),
+            ];
+            say(&text::fill(text::BLOCK_OTHER, &words));
+        }
+        if self.meters.no_priority() {
+            say(text::NO_PRIORITY);
+        }
+        (self.conductor, self.keyboard) = (Some(conductor), Some(keyboard));
+        self.running = Some(running);
     }
 
-    fn open_midi(&mut self, core: &mut EngineCore) {
+    /// 열리는 것이 없으면 아무것도 들어오지 않는 큐를 준다
+    fn open_midi(&mut self) -> Consumer<MidiMsg> {
         self.midi = None; // 먼저 닫아야 같은 것을 다시 열 수 있다
         self.midi_lost = 0;
         let names = midi::names();
@@ -277,85 +261,69 @@ impl<'a> App<'a> {
         }
         for (n, name) in (0..).zip(&names) {
             let (tx, rx) = ring(1024);
-            core.set_input(MIDI_INPUT.into(), rx);
             match MidiInput::open(n, tx) {
                 Ok(input) => {
                     say(&text::fill(text::MIDI_OPEN, &[("name", name)]));
                     self.midi_twins = count(&names, name);
                     self.midi = Some(input);
-                    return;
+                    return rx;
                 }
                 Err(_) => say(&text::fill(text::MIDI_BUSY, &[("name", name)])),
             }
         }
+        ring(1).1
     }
 
     /// 오디오 스레드를 끝내고 엔진을 돌려받는다
-    fn stop(&mut self) -> Option<Box<EngineCore>> {
-        match std::mem::replace(&mut self.engine, Engine::Moving) {
-            Engine::Running(running) => running.stop().map(|(core, _)| core),
-            Engine::Resting(core) => Some(core),
-            Engine::Moving => None,
-        }
+    fn stop(&mut self) -> Option<Exit> {
+        let running = self.running.take()?;
+        let ran = running.stop();
+        // 지휘자는 엔진과 짝이다. 다시 틀 때 새로 만든다. 소리의 마지막 주인이므로 오디오가 멎은 뒤에 버린다
+        (self.conductor, self.keyboard) = (None, None);
+        let Some((core, exit)) = ran else {
+            self.dead = true;
+            return None;
+        };
+        self.last = Some(core);
+        Some(exit)
     }
 
     fn act(&mut self, action: Action, at: Qpc) {
-        // 장치가 없으면 들을 엔진도 없다. 쌓아 두었다가 나중에 한꺼번에 하면 안 된다
-        if !matches!(self.engine, Engine::Running(_)) && !matches!(action, Action::Restart) {
-            return;
+        if let Action::Restart = action {
+            self.stop();
+            return self.start();
         }
+        // 장치가 없으면 들을 엔진도 없다
+        let (Some(conductor), Some(keyboard)) = (&mut self.conductor, &mut self.keyboard) else {
+            return;
+        };
         match action {
             Action::Note(bytes) => {
                 // 큐가 찰 만큼 글쇠를 빨리 칠 수는 없다. 차면 그 글쇠만 안 들린다
-                let _ = self.keyboard.push(MidiMsg { at, bytes });
+                let _ = keyboard.push(MidiMsg { at, bytes });
             }
-            Action::PlayStop if self.meters.playing() => self.send(ControlMsg::Stop),
-            Action::PlayStop => self.send(ControlMsg::Transport(TransportCmd::Play)),
-            Action::Panic => self.send(ControlMsg::Panic),
-            Action::Restart => {
-                if let Some(core) = self.stop() {
-                    self.engine = Engine::Resting(core);
-                    self.start();
-                }
-            }
-            Action::Quit => {}
-        }
-    }
-
-    /// 정지와 패닉을 잃으면 안 된다. 큐가 차 있으면 오디오가 비울 때까지 조금 기다린다
-    fn send(&mut self, mut msg: ControlMsg) {
-        if !matches!(self.engine, Engine::Running(_)) {
-            return; // 엔진이 쉬는 동안에는 끌 노트도 없다
-        }
-        for _ in 0..100 {
-            match self.control.push(msg) {
-                Ok(()) => return,
-                Err(back) => msg = back,
-            }
-            std::thread::sleep(Duration::from_millis(1));
+            Action::PlayStop if self.meters.playing() => conductor.transport(TransportCmd::Stop),
+            Action::PlayStop => conductor.transport(TransportCmd::Play),
+            Action::Panic => conductor.send(ControlMsg::Panic),
+            Action::Restart | Action::Quit => {}
         }
     }
 
     /// 장치가 사라지거나 바뀌었는지 본다
     fn look_around(&mut self) {
-        if let Engine::Running(running) = &self.engine
-            && running.is_finished()
-            && let Engine::Running(running) = std::mem::replace(&mut self.engine, Engine::Moving)
-            && let Some((core, exit)) = running.stop()
-        {
-            match exit {
-                Exit::Stopped => {}
-                Exit::TimedOut => say(text::EXIT_TIMEOUT),
-                Exit::Lost(e) => {
+        if self.running.as_ref().is_some_and(Running::is_finished) {
+            match self.stop() {
+                None | Some(Exit::Stopped) => {}
+                Some(Exit::TimedOut) => say(text::EXIT_TIMEOUT),
+                Some(Exit::Lost(e)) => {
                     let code = format!("{:#010x}", e.0);
                     say(&text::fill(text::EXIT_LOST, &[("code", &code)]));
                 }
             }
-            self.engine = Engine::Resting(core);
         }
         if self.watch.changes() != self.seen_defaults {
             self.seen_defaults = self.watch.changes();
-            if matches!(self.engine, Engine::Running(_)) {
+            if self.running.is_some() {
                 say(text::DEFAULT_CHANGED);
             }
         }
@@ -364,14 +332,17 @@ impl<'a> App<'a> {
         let twins = count(&midi::names(), &input.name);
         let gone = twins < self.midi_twins;
         self.midi_twins = twins;
+        let lost = input.lost();
         if gone {
             say(&text::fill(text::MIDI_GONE, &[("name", &input.name)]));
             self.midi = None;
-            self.send(ControlMsg::InputGone(MIDI_INPUT));
-        } else if input.lost() != self.midi_lost {
-            // 떼는 것을 놓쳤을 수 있다. 걸린 노트가 남지 않게 모두 끈다
-            self.midi_lost = input.lost();
-            self.send(ControlMsg::InputGone(MIDI_INPUT));
+        } else if lost == self.midi_lost {
+            return;
+        }
+        // 떼는 것을 놓쳤을 수 있다. 걸린 노트가 남지 않게 모두 끈다
+        self.midi_lost = lost;
+        if let Some(conductor) = &mut self.conductor {
+            conductor.send(ControlMsg::InputGone(MIDI_INPUT));
         }
     }
 

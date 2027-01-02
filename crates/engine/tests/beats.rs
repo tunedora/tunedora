@@ -1,83 +1,191 @@
-//! 합격 기준 4. 1,000박을 틀어 킥이 시작한 샘플이 모두 계산한 자리와 같은지 본다.
+//! 곡에 적힌 것이 꼭 그 샘플에서 울리는지 본다.
 
 mod common;
 
-use common::rig;
-use tunedora_base::Qpc;
-use tunedora_engine::{BlockTime, ControlMsg, TransportCmd};
+use common::{BEAT, Log, PATTERN, Played, Rig, click, four_on_the_floor, samplers, song};
+use tunedora_base::{Tempo, Ticks};
+use tunedora_engine::TransportCmd;
+use tunedora_engine::beat::{BeatClock, Swing};
+use tunedora_model::{ClipSource, Project};
 
-const TIME: BlockTime = BlockTime {
-    start: Qpc(0),
-    heard: None,
-};
-
-fn starts(rate: u32, bpm: f64, block: usize, beats: usize) -> Vec<usize> {
-    let mut r = rig(rate, bpm);
-    r.control
-        .push(ControlMsg::Transport(TransportCmd::Play))
-        .unwrap();
-    let total = (beats as f64 * f64::from(rate) * 60.0 / bpm) as usize;
-    let (mut out, mut found) = (vec![0.0; block * 2], Vec::new());
-    for n in 0..total / block {
-        r.core.fill(&mut out, 2, TIME);
-        let hits = out.chunks_exact(2).enumerate().filter(|(_, f)| f[0] == 1.0);
-        found.extend(hits.map(|(i, _)| n * block + i));
-    }
-    found
-}
-
+/// 1단계 합격 기준 4. 1,000박을 틀어 킥이 시작한 샘플이 모두 계산한 자리와 같은지 본다
 #[test]
 fn a_thousand_beats_never_slip() {
-    for (rate, bpm) in [(48_000, 120.0), (48_000, 124.0), (44_100, 127.5)] {
-        // 장치마다 다를 블록 길이. 마지막 것은 엔진이 나눠서 만든다
-        for (block, beats) in [(480, 1000), (64, 40), (441, 40), (3000, 40)] {
-            let found = starts(rate, bpm, block, beats);
-            assert!(
-                found.len() + 1 >= beats,
-                "{rate} {bpm} {block}: {}",
-                found.len()
-            );
-            for (beat, at) in found.iter().enumerate() {
-                let exact = beat as f64 * f64::from(rate) * 60.0 / bpm;
-                assert_eq!(*at, exact.round() as usize, "{rate} {bpm} {block} {beat}");
+    for mode in [None, Some(PATTERN)] {
+        for (rate, bpm) in [(48_000, 120.0), (48_000, 124.0), (44_100, 127.5)] {
+            // 장치마다 다를 블록 길이. 마지막 것은 엔진이 나눠서 만든다
+            for (block, beats) in [(480, 1000), (64, 40), (441, 40), (3000, 40)] {
+                let project = four_on_the_floor(bpm);
+                let mut r = Rig::new(&project, rate, samplers());
+                r = r.with_sound(5, &click(rate)).ready();
+                if let Some(m) = mode {
+                    r.transport(TransportCmd::Mode(m));
+                }
+                r.transport(TransportCmd::Play);
+                let total = (f64::from(beats) * f64::from(rate) * 60.0 / bpm) as usize;
+                let out = r.run(total, block);
+                let hits = out.iter().enumerate().filter(|(_, s)| **s == 1.0);
+                let found: Vec<usize> = hits.map(|(n, _)| n).collect();
+                assert_eq!(found.len(), beats as usize, "{rate} {bpm} {block}");
+                // 패턴만 틀면 한 바퀴의 길이가 늘 같은 샘플 수다
+                let clock = BeatClock {
+                    rate,
+                    tempo: Tempo::from_bpm(bpm).unwrap(),
+                };
+                let at = |beat: u64| match mode {
+                    None => clock.sample_at(beat * BEAT),
+                    Some(_) => beat * clock.sample_at(BEAT),
+                };
+                let want = (0..beats as u64).map(|b| at(b) as usize);
+                assert!(found.into_iter().eq(want), "{rate} {bpm} {block} {mode:?}");
             }
         }
     }
 }
 
-#[test]
-fn stop_rewinds_and_play_starts_on_the_first_sample() {
-    let mut r = rig(48_000, 124.0);
-    let mut out = [0.0; 960];
-    let play = ControlMsg::Transport(TransportCmd::Play);
-    r.control.push(play).unwrap();
-    for _ in 0..30 {
-        r.core.fill(&mut out, 2, TIME);
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) % sides
     }
-    assert!(r.meters.playing() && r.meters.position() == 30 * 480);
-    r.control.push(ControlMsg::Stop).unwrap();
-    r.core.fill(&mut out, 2, TIME);
-    assert_eq!(
-        (r.meters.playing(), r.meters.position(), r.meters.notes()),
-        (false, 0, 0)
+}
+
+/// 아무렇게나 지은 곡
+fn any_song(d: &mut Dice) -> Project {
+    let list = |all: Vec<String>| all.join(",");
+    let swing = |d: &mut Dice| d.roll(100) as f64 / 100.0;
+    let channels = (10..13).map(|id| {
+        let swing = swing(d) * 2.0;
+        format!(r#"{{"id":{id},"name":"c","out":1,"swing":{swing}}}"#)
+    });
+    let channels = list(channels.collect());
+    let mut note = 0;
+    let patterns = (20..23).map(|id| {
+        let len = 1260 * (1 + d.roll(60));
+        let parts = (10..13).map(|channel| {
+            let notes = (0..1 + d.roll(12)).map(|_| {
+                note += 1;
+                // 패턴보다 뒤에 있어 가려진 것도 있다
+                let (at, len, key) = (d.roll(len + 3000), 1 + d.roll(30_000), d.roll(128));
+                let muted = d.roll(8) == 0;
+                format!(
+                    r#"{{"id":{note},"at":{at},"len":{len},"key":{key},"vel":0.5,"muted":{muted}}}"#
+                )
+            });
+            format!(r#"{{"id":{channel},"notes":[{}]}}"#, list(notes.collect()))
+        });
+        let parts = list(parts.collect());
+        format!(r#"{{"id":{id},"name":"p","len":{len},"parts":[{parts}]}}"#)
+    });
+    let patterns = list(patterns.collect());
+    let clips = (40..40 + 1 + d.roll(8)).map(|id| {
+        let (at, pattern) = (d.roll(6 * BEAT), 20 + d.roll(3));
+        let (from, len) = (d.roll(100_000), 1 + d.roll(4 * BEAT));
+        let (lane, muted) = (30 + d.roll(2), d.roll(6) == 0);
+        format!(
+            r#"{{"id":{id},"lane":{lane},"at":{at},"muted":{muted},
+            "source":{{"kind":"pattern","pattern":{pattern},"from":{from},"len":{len}}}}}"#
+        )
+    });
+    let clips = list(clips.collect());
+    let swing = swing(d);
+    let rest = format!(
+        r#","swing":{swing},"channels":[{channels}],"patterns":[{patterns}],"clips":[{clips}],
+        "lanes":[{{"id":30,"name":"a"}},{{"id":31,"name":"b","muted":true}}]"#
     );
-    r.control.push(play).unwrap();
-    r.core.fill(&mut out, 2, TIME);
-    assert_eq!(out[0], 1.0);
+    song(90.0 + d.roll(900) as f64 / 7.0, "", &rest)
+}
+
+/// 곡에서 울려야 할 노트를 하나씩 느리게 센다. (켜는 샘플, 끄는 샘플, 건반)
+fn by_hand(p: &Project, clock: BeatClock) -> Vec<Played> {
+    let mut all = Vec::new();
+    for (_, clip) in p.clips().iter() {
+        let ClipSource::Pattern(c) = &clip.source else {
+            continue;
+        };
+        if clip.muted || p.lanes().get(clip.lane).unwrap().muted {
+            continue;
+        }
+        let pattern = p.patterns().get(c.pattern).unwrap();
+        for (channel, part) in pattern.parts.iter() {
+            let mix = p.channels().get(*channel).unwrap().swing;
+            let swing = Swing::new(p.swing() * mix);
+            for n in part
+                .notes()
+                .iter()
+                .filter(|n| !n.muted && n.at < pattern.len)
+            {
+                for round in 0..=(c.from.0 + c.len.0) / pattern.len.0 {
+                    let base = round * pattern.len.0;
+                    let on = base
+                        + swing
+                            .play(n.at.0)
+                            .min(pattern.len.0 - clock.ticks_in_sample());
+                    let off = (base + swing.play(n.at.0 + n.len.0)).max(on);
+                    let (first, last) = (c.from.0, c.from.0 + c.len.0);
+                    if (first..last).contains(&on) {
+                        let song = |t: u64| clock.sample_at(t - first + clip.at.0);
+                        let on = song(on);
+                        all.push((on, Some(song(off.min(last)).max(on + 1)), n.key));
+                    }
+                }
+            }
+        }
+    }
+    all.sort_unstable();
+    all
 }
 
 #[test]
-fn mono_and_surround_get_the_right_channels() {
-    for channels in [1, 2, 6] {
-        let mut r = rig(48_000, 124.0);
-        r.control
-            .push(ControlMsg::Transport(TransportCmd::Play))
-            .unwrap();
-        let mut out = vec![9.0; 480 * channels];
-        r.core.fill(&mut out, channels, TIME);
-        let first = &out[..channels];
-        assert!(first.iter().take(2).all(|s| *s == 1.0), "{channels}");
-        assert!(first.iter().skip(2).all(|s| *s == 0.0), "{channels}");
-        assert!(out[channels..].iter().all(|s| *s == 0.0), "{channels}");
+fn any_song_plays_exactly_what_is_written() {
+    let mut total = 0;
+    for seed in 1..=60 {
+        let mut d = Dice(seed * 104_729);
+        let project = any_song(&mut d);
+        let clock = BeatClock {
+            rate: 48_000,
+            tempo: project.tempo(),
+        };
+        let want = by_hand(&project, clock);
+        let log = Log::default();
+        let mut r = Rig::new(&project, 48_000, log.instruments()).ready();
+        let before = log.now();
+        r.transport(TransportCmd::Play);
+        r.run(
+            clock.sample_at(20 * BEAT) as usize,
+            1 + d.roll(1500) as usize,
+        );
+        let got = log.played(before);
+        assert_eq!(got, want, "{seed}");
+        total += got.len();
     }
+    assert!(total > 2000, "{total}");
+}
+
+#[test]
+fn seeking_and_looping_land_on_the_sample() {
+    let project = four_on_the_floor(120.0);
+    let mut r = Rig::new(&project, 48_000, samplers());
+    r = r.with_sound(5, &click(48_000)).ready();
+    let hits = |out: Vec<f32>| -> Vec<usize> {
+        let hits = out.into_iter().enumerate().filter(|(_, s)| *s == 1.0);
+        hits.map(|(n, _)| n).collect()
+    };
+    r.transport(TransportCmd::Seek(Ticks(BEAT / 2)));
+    r.transport(TransportCmd::Play);
+    assert_eq!(hits(r.run(48_000, 480)), [12_000, 36_000]);
+    // 멈추면 시작한 자리로 돌아간다
+    r.transport(TransportCmd::Stop);
+    r.run(480, 480);
+    assert!(!r.meters.playing());
+    assert_eq!(r.meters.position(), Ticks(BEAT / 2));
+    // 한 박 반을 되풀이한다
+    r.transport(TransportCmd::Loop(Some((Ticks(BEAT / 2), Ticks::beats(2)))));
+    r.transport(TransportCmd::Play);
+    assert_eq!(hits(r.run(3 * 36_000, 700)), [12_000, 48_000, 84_000]);
 }

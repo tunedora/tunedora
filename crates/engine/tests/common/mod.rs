@@ -4,60 +4,234 @@ use std::sync::Arc;
 use std::time::Duration;
 use tunedora_base::midi::MidiMsg;
 use tunedora_base::ring::{Producer, ring};
+use tunedora_base::rt::RtScope;
 use tunedora_base::{Qpc, Sample};
-use tunedora_engine::beat::Tempo;
 use tunedora_engine::device::{Lost, OutputPort, StreamClock, Wake};
-use tunedora_engine::{ControlMsg, EngineCore, MeterBoard, Plan, Playback, Setup};
+use tunedora_engine::{
+    BlockTime, Conductor, ControlMsg, EngineCore, MakeInstrument, MeterBoard, NoteEvent, NoteKind,
+    PlayMode, Playback, RtProcessor, SamplePlayer, TransportCmd,
+};
+use tunedora_model::{AssetId, PatternId, Project};
 
-pub struct Rig {
-    pub core: EngineCore,
-    pub control: Producer<ControlMsg>,
-    pub keys: Producer<MidiMsg>,
-    pub meters: Arc<MeterBoard>,
+pub const BEAT: u64 = 40_320;
+
+/// 곡 파일의 JSON으로 곡을 짓는다. `rest`에는 채널, 패턴 같은 나머지 칸을 적는다
+pub fn song(bpm: f64, inserts: &str, rest: &str) -> Project {
+    let json = format!(
+        r#"{{"format":[1,0],"next_id":100000,"bpm":{bpm},"signature":"4/4","master":1,
+        "inserts":[{{"id":1,"name":"Master"}}{inserts}]{rest}}}"#
+    );
+    Project::from_json(json.as_bytes()).unwrap()
 }
+
+pub fn asset(id: u64) -> String {
+    let hash = format!("{id:064x}");
+    format!(
+        r#"{{"id":{id},"name":"s","path":"s.wav","hash":"{hash}","frames":1000,"rate":48000,"channels":2}}"#
+    )
+}
+
+/// 킥 하나가 박마다 울리는 곡
+pub fn four_on_the_floor(bpm: f64) -> Project {
+    let rest = format!(
+        r#","assets":[{}],
+        "channels":[{{"id":10,"name":"Kick","source":{{"kind":"sample","asset":5}},"out":1}}],
+        "patterns":[{{"id":20,"name":"Beat","len":{BEAT},"parts":[{{"id":10,"notes":[
+            {{"id":1,"at":0,"len":100,"key":60,"vel":1.0}}]}}]}}],
+        "lanes":[{{"id":30,"name":"Lane"}}],
+        "clips":[{{"id":40,"lane":30,"at":0,
+            "source":{{"kind":"pattern","pattern":20,"from":0,"len":{}}}}}]"#,
+        asset(5),
+        BEAT * 100_000
+    );
+    song(bpm, "", &rest)
+}
+
+pub const PATTERN: PlayMode = PlayMode::Pattern(PatternId(20));
 
 /// 첫 샘플만 1인 소리. 어디서 시작했는지 바로 보인다
-pub fn click() -> Arc<Sample> {
+pub fn click(rate: u32) -> Sample {
     let mut frames = vec![[0.0; 2]; 32];
     frames[0] = [1.0; 2];
-    sample(frames)
-}
-
-/// 계속 1인 소리. 울리는 동안 0이 아니다
-pub fn steady() -> Arc<Sample> {
-    sample(vec![[1.0; 2]; 64])
-}
-
-fn sample(frames: Vec<[f32; 2]>) -> Arc<Sample> {
-    Arc::new(Sample {
-        rate: 48_000,
+    Sample {
+        rate,
         frames: frames.into(),
+    }
+}
+
+/// 내내 같은 값인 소리. 튀거나 꺼지면 바로 보인다
+pub fn steady(rate: u32, frames: usize, value: f32) -> Sample {
+    Sample {
+        rate,
+        frames: vec![[value; 2]; frames].into(),
+    }
+}
+
+/// 오디오 스레드와 메인 스레드를 번갈아 흉내 낸다
+pub struct Rig {
+    pub conductor: Conductor,
+    pub core: EngineCore,
+    pub keys: Producer<MidiMsg>,
+    pub meters: Arc<MeterBoard>,
+    pub rate: u32,
+    /// 지금까지 만든 블록 수. 시각도 이것으로 센다
+    pub now: Qpc,
+}
+
+/// 샘플을 그대로 트는 악기. 60번 건반이 원래 높이다
+pub fn samplers() -> MakeInstrument {
+    Box::new(|_, sound, rate| {
+        let sound = Arc::clone(sound?);
+        Some(Box::new(SamplePlayer::new(sound, Playback::OneShot, 60, rate)) as _)
     })
 }
 
-pub fn rig(rate: u32, bpm: f64) -> Rig {
-    let (control, control_rx) = ring(1024);
-    let (keys, keys_rx) = ring(1024);
-    let meters = Arc::new(MeterBoard::default());
-    let pattern = Sample {
-        rate,
-        frames: click().frames.clone(),
-    };
-    let core = EngineCore::new(Setup {
-        rate,
-        tempo: Tempo::from_bpm(bpm).unwrap(),
-        plan: Plan::every_beat(36),
-        pattern: (Arc::new(pattern), 36),
-        live: (steady(), 60, Playback::Loop),
-        control: control_rx,
-        inputs: [keys_rx].into(),
-        meters: Arc::clone(&meters),
-    });
-    Rig {
-        core,
-        control,
-        keys,
-        meters,
+impl Rig {
+    pub fn new(project: &Project, rate: u32, make: MakeInstrument) -> Self {
+        let (keys, keys_rx) = ring(1024);
+        let meters = Arc::new(MeterBoard::default());
+        let board = Arc::clone(&meters);
+        let (conductor, core) =
+            Conductor::new(project.clone(), rate, [keys_rx].into(), board, make);
+        Self {
+            conductor,
+            core,
+            keys,
+            meters,
+            rate,
+            now: Qpc(1_000_000_000),
+        }
+    }
+
+    pub fn with_sound(mut self, id: u64, sound: &Sample) -> Self {
+        let (rate, frames) = (sound.rate, sound.frames.clone());
+        let sound = Arc::new(Sample { rate, frames });
+        self.conductor.add_sound(AssetId(id), sound);
+        self
+    }
+
+    /// 보낼 것을 모두 보내고 받게 한다
+    pub fn ready(mut self) -> Self {
+        self.settle();
+        self
+    }
+
+    pub fn settle(&mut self) {
+        for _ in 0..1000 {
+            self.conductor.tick();
+            if !self.conductor.is_busy() {
+                return;
+            }
+            self.block(256);
+        }
+        panic!("끝나지 않는다");
+    }
+
+    pub fn transport(&mut self, cmd: TransportCmd) {
+        self.conductor.transport(cmd);
+    }
+
+    pub fn send(&mut self, msg: ControlMsg) {
+        self.conductor.send(msg);
+    }
+
+    /// 오디오 스레드가 블록 하나를 만든다. 두 채널이 같으면 왼쪽만 돌려준다
+    pub fn block(&mut self, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        let later = self.now.plus_frames(1200, self.rate);
+        let time = BlockTime {
+            start: self.now,
+            heard: Some(later),
+        };
+        {
+            let _rt = RtScope::enter();
+            self.core.fill(&mut out, 2, time);
+        }
+        self.now = self.now.plus_frames(frames as i64, self.rate);
+        out.chunks_exact(2).map(|f| f[0]).collect()
+    }
+
+    /// 블록을 이어 만든다. 사이사이에 메인 스레드도 돈다
+    pub fn run(&mut self, frames: usize, block: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(frames + block);
+        while out.len() < frames {
+            self.conductor.tick();
+            out.extend(self.block(block.min(frames - out.len())));
+        }
+        out
+    }
+}
+
+/// 받은 것을 시각과 함께 적어 두는 악기. 소리는 내지 않는다
+struct Recorder {
+    who: u32,
+    now: u64,
+    log: Log,
+}
+
+/// 악기들이 함께 적는 곳. 시험이라서 락을 쓴다
+#[derive(Clone, Default)]
+#[allow(clippy::disallowed_types)]
+pub struct Log(Arc<std::sync::Mutex<(u64, Vec<Entry>)>>);
+
+/// 어느 악기가 언제 무엇을 받았나
+type Entry = (u32, u64, NoteEvent);
+
+impl RtProcessor for Recorder {
+    fn process(&mut self, audio: &mut [[f32; 2]], events: &[NoteEvent]) {
+        let mut log = self.log.0.lock().unwrap();
+        for e in events {
+            log.1.push((self.who, self.now + u64::from(e.at), *e));
+        }
+        self.now += audio.len() as u64;
+        log.0 = log.0.max(self.now);
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// 켠 때, 끈 때, 건반
+pub type Played = (u64, Option<u64>, u8);
+
+impl Log {
+    /// 모든 채널의 것을 한 곳에 적는다
+    pub fn instruments(&self) -> MakeInstrument {
+        self.0.lock().unwrap().1.reserve(1 << 18);
+        let (log, mut who) = (self.clone(), 0);
+        Box::new(move |_, _, _| {
+            who += 1;
+            let (now, log) = (0, log.clone());
+            Some(Box::new(Recorder { who, now, log }) as _)
+        })
+    }
+
+    /// 악기가 지금까지 센 샘플 수
+    pub fn now(&self) -> u64 {
+        self.0.lock().unwrap().0
+    }
+
+    pub fn entries(&self) -> Vec<Entry> {
+        self.0.lock().unwrap().1.clone()
+    }
+
+    /// 켠 것마다 끈 것을 짝짓는다. 시각은 `from`부터 센다
+    pub fn played(&self, from: u64) -> Vec<Played> {
+        let mut notes: Vec<((u32, u32), Played)> = Vec::new();
+        for (who, at, e) in self.entries().into_iter().filter(|e| e.1 >= from) {
+            let (who, at) = ((who, e.id), at - from);
+            match e.kind {
+                NoteKind::On { key, .. } => notes.push((who, (at, None, key))),
+                NoteKind::Off => {
+                    let open = |n: &&mut ((u32, u32), Played)| n.0 == who && n.1.1.is_none();
+                    if let Some(note) = notes.iter_mut().find(open) {
+                        note.1.1 = Some(at);
+                    }
+                }
+            }
+        }
+        let mut notes: Vec<Played> = notes.into_iter().map(|n| n.1).collect();
+        notes.sort_unstable();
+        notes
     }
 }
 

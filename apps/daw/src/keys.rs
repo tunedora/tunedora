@@ -111,7 +111,7 @@ fn note_of(code: u16) -> Option<u8> {
         let n = row.iter().position(|k| *k == code)?;
         Some(first + n as u8)
     };
-    find(&LOWER, crate::LIVE_KEY).or_else(|| find(&UPPER, crate::LIVE_KEY + 12))
+    find(&LOWER, crate::song::LIVE_KEY).or_else(|| find(&UPPER, crate::song::LIVE_KEY + 12))
 }
 
 #[cfg(test)]

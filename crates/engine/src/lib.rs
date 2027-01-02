@@ -1,15 +1,24 @@
 #![doc = include_str!("../README.md")]
 
+mod batch;
 pub mod beat;
+mod conductor;
 mod core;
 pub mod device;
+mod edge;
 mod meter;
+mod node;
 mod notes;
-mod player;
+mod ramp;
+mod sample_player;
+mod snapshot;
+mod voice;
 
 pub use crate::core::{
-    BlockRecord, BlockTime, ControlMsg, EngineCore, MAX_BLOCK, Plan, PlanNote, Setup, Stats,
-    TransportCmd,
+    BlockRecord, BlockTime, ControlMsg, DragLevels, EngineCore, Stats, TransportCmd,
 };
+pub use conductor::{Conductor, MakeInstrument, at_rate};
 pub use meter::MeterBoard;
-pub use player::Playback;
+pub use node::{MAX_BLOCK, NoteEvent, NoteKind, RtProcessor};
+pub use sample_player::{Playback, SamplePlayer};
+pub use snapshot::PlayMode;

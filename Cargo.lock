@@ -440,8 +440,10 @@ version = "0.0.0"
 dependencies = [
  "tunedora-ai",
  "tunedora-base",
+ "tunedora-command",
  "tunedora-engine",
  "tunedora-media",
+ "tunedora-model",
  "tunedora-platform",
  "windows-core",
 ]
@@ -488,6 +490,8 @@ name = "tunedora-engine"
 version = "0.0.0"
 dependencies = [
  "tunedora-base",
+ "tunedora-dsp",
+ "tunedora-model",
 ]
 
 [[package]]

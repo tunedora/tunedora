@@ -58,6 +58,16 @@ pub fn pan(pan: f32) -> Result {
     range("pan", pan.into(), -1.0, 1.0)
 }
 
+/// 곡의 스윙. 0이 곧은 박, 1이 둘째 16분음표를 가장 늦춘 것이다
+pub fn swing(swing: f32) -> Result {
+    range("swing", swing.into(), 0.0, 1.0)
+}
+
+/// 채널이 곡의 스윙을 따르는 정도
+pub fn swing_mix(mix: f32) -> Result {
+    range("swing mix", mix.into(), 0.0, 2.0)
+}
+
 pub fn key(key: u8) -> Result {
     range("key", key.into(), 0.0, 127.0)
 }

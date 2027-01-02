@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 tunedora-base.workspace = true
+tunedora-dsp.workspace = true
+tunedora-model.workspace = true
 
 [lints]
 workspace = true

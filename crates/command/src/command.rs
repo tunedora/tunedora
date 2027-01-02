@@ -139,6 +139,7 @@ pub enum Command {
     },
 
     SetTempo(f64),
+    SetSwing(f32),
     SetSignature(Signature),
 }
 
@@ -152,6 +153,8 @@ pub enum ChannelSet {
     Gain(f32),
     Pan(f32),
     Muted(bool),
+    /// 곡의 스윙에 곱하는 값
+    Swing(f32),
 }
 
 #[derive(Clone, Debug)]

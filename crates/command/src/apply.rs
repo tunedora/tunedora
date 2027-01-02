@@ -227,6 +227,9 @@ impl Apply {
                 })?;
                 self.draft.set_tempo(tempo);
             }
+            Command::SetSwing(swing) => {
+                self.draft.set_swing(checked(swing, limits::swing)?);
+            }
             Command::SetSignature(s) => {
                 limits::signature(s)?;
                 self.draft.set_signature(s);
@@ -263,6 +266,10 @@ impl Apply {
                 Box::new(move |c| c.pan = pan)
             }
             ChannelSet::Muted(muted) => Box::new(move |c| c.muted = muted),
+            ChannelSet::Swing(swing) => {
+                let swing = checked(swing, limits::swing_mix)?;
+                Box::new(move |c| c.swing = swing)
+            }
         };
         self.draft.channels().change(id, edit);
         Ok(())

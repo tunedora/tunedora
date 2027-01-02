@@ -15,8 +15,10 @@ rt-check = []
 
 [dependencies]
 tunedora-base.workspace = true
+tunedora-command.workspace = true
 tunedora-engine.workspace = true
 tunedora-media.workspace = true
+tunedora-model.workspace = true
 tunedora-platform.workspace = true
 windows-core = "0.101"
 tunedora-ai = { workspace = true, optional = true }
