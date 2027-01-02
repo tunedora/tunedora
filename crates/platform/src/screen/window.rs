@@ -7,7 +7,7 @@ use super::clipboard;
 use super::ime::{self, Composer};
 use super::paint::{Canvas, Shown};
 use super::scene::{Color, Point, Rect, Scene};
-use super::text::Fonts;
+use super::text::{Fonts, Typeface};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -162,6 +162,7 @@ pub struct Options<'a> {
     /// 배율 100%에서의 크기
     pub size: (f32, f32),
     pub background: Color,
+    pub typeface: Typeface,
     /// 거짓이면 화면에 띄우지 않는다. 시험에서 쓴다
     pub visible: bool,
 }
@@ -520,7 +521,7 @@ impl Stage {
         // 만들다 실패하면 창이 남지 않게 함께 없앤다
         let parts = (|| {
             let canvas = Canvas::new(window.handle, window.size.get())?;
-            Ok((canvas, Fonts::new()?))
+            Ok((canvas, Fonts::new(&options.typeface)?))
         })();
         let (canvas, fonts) = match parts {
             Ok(parts) => parts,
@@ -935,6 +936,7 @@ mod tests {
             title: "시험",
             size: (300.0, 200.0),
             background: Color::rgb(0x1c_1d_20),
+            typeface: Typeface::SYSTEM,
             visible: false,
         };
         let stage = Stage::new(&options, Box::new(Shared(Rc::clone(&diary)))).unwrap();
@@ -1099,6 +1101,7 @@ mod tests {
             title: "시험",
             size: (300.0, 200.0),
             background: Color::rgb(0x1c_1d_20),
+            typeface: Typeface::SYSTEM,
             visible: false,
         };
         (Stage::new(&options, Box::new(app)).unwrap(), calls)
@@ -1165,6 +1168,7 @@ mod tests {
             title: "시험",
             size: (300.0, 200.0),
             background: Color::rgb(0),
+            typeface: Typeface::SYSTEM,
             visible: false,
         };
         let stage = Stage::new(&options, Box::new(Keys(Rc::clone(&seen)))).unwrap();

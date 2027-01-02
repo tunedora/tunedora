@@ -780,7 +780,7 @@ impl Offscreen {
 
 #[cfg(test)]
 mod tests {
-    use super::super::text::{Font, Fonts, Weight};
+    use super::super::text::{Font, Fonts, Typeface, Weight};
     use super::*;
 
     const SIZE: (u32, u32) = (300, 200);
@@ -793,6 +793,7 @@ mod tests {
         let font = Font {
             size: 13.0,
             weight: Weight::Regular,
+            tabular: false,
         };
         let text = fonts.line("킥 Kick", font, None);
         s.text(&text, Point { x: 16.0, y: 15.0 }, INK);
@@ -816,7 +817,7 @@ mod tests {
     /// 바뀐 곳만 그린 것이 처음부터 다 그린 것과 픽셀까지 같다
     #[test]
     fn repainting_only_what_changed_gives_the_same_picture() {
-        let mut fonts = Fonts::new().unwrap();
+        let mut fonts = Fonts::new(&Typeface::SYSTEM).unwrap();
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let mut part = Offscreen::new(SIZE, scale).unwrap();
             for x in [5.0, 30.5, 90.0, 90.0, 7.25] {
@@ -850,7 +851,7 @@ mod tests {
 
     #[test]
     fn nothing_is_drawn_outside_the_clip() {
-        let mut fonts = Fonts::new().unwrap();
+        let mut fonts = Fonts::new(&Typeface::SYSTEM).unwrap();
         let mut sheet = Offscreen::new(SIZE, 1.0).unwrap();
         sheet.paint(&scene(&mut fonts, 100.0)).unwrap();
         let pixels = sheet.pixels().unwrap();

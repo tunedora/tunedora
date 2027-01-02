@@ -13,5 +13,5 @@ mod window;
 
 pub use paint::{Canvas, Offscreen};
 pub use scene::{Color, Point, Rect, Scene};
-pub use text::{Font, Fonts, Layout, Weight};
+pub use text::{Font, Fonts, Layout, Typeface, Weight};
 pub use window::{App, Button, Cursor, Event, Key, Mods, Next, Options, Stage, Window, run};

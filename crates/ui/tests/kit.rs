@@ -1,6 +1,8 @@
 //! 부품을 이름으로 찾아 사람처럼 만진다. 창은 쓰지 않는다.
 
-use tunedora_platform::screen::{Button, Event, Fonts, Key, Mods, Point, Rect, Scene};
+use tunedora_platform::screen::{
+    Button, Event, Font, Fonts, Key, Mods, Point, Rect, Scene, Typeface,
+};
 use tunedora_ui::kit::{
     Clip, ClipAct, Id, Inside, Kit, Knob, Look, Node, Part, Step, StepAct, Turn, Ui, theme,
 };
@@ -19,7 +21,7 @@ impl<S> Desk<S> {
     fn new(state: S, view: fn(&mut S, &mut Ui)) -> Self {
         let mut desk = Self {
             kit: Kit::default(),
-            fonts: Fonts::new().unwrap(),
+            fonts: Fonts::new(&theme::TYPEFACE).unwrap(),
             scene: Scene::new(theme::G1),
             state,
             view,
@@ -559,4 +561,39 @@ fn a_tap_from_afar_paints_one_step() {
     d.send(Event::Move(d.middle("8")));
     d.click("1");
     assert_eq!(d.state.iter().flatten().count(), 1);
+}
+
+/// 값이 바뀌어도 숫자가 흔들리지 않는다
+#[test]
+fn numbers_keep_their_width() {
+    let mut fonts = Fonts::new(&theme::TYPEFACE).unwrap();
+    let mut width = |text: &str, font: Font| fonts.line(text, font, None).width;
+    let digits: Vec<f32> = (0..10)
+        .map(|n| width(&format!("-{n}{n}.{n} dB"), theme::VALUE))
+        .collect();
+    let same = digits.iter().all(|w| (w - digits[0]).abs() < 0.01);
+    assert!(same, "{digits:?}");
+    // 이름에서는 1이 제 폭대로 좁다
+    assert!(width("111", theme::SMALL) < width("888", theme::SMALL) - 1.0);
+    // 벌어져 보이는 짝은 당긴다
+    let apart = width("A", theme::BODY) + width("V", theme::BODY);
+    assert!(width("AV", theme::BODY) < apart - 0.2);
+}
+
+/// 깔려 있는 글꼴이 아니라 프로그램에 넣은 글꼴로 그린다
+#[test]
+fn our_own_typeface_is_used() {
+    let wrong = Typeface {
+        family: "Segoe UI",
+        ..theme::TYPEFACE
+    };
+    assert!(Fonts::new(&wrong).is_err(), "넣은 파일에서만 찾는다");
+
+    // 한글도 그 글꼴로 쓴다. Windows의 한글 글꼴과는 폭이 다르다
+    let text = "보컬 찹 둥근 베이스";
+    let mut fonts = Fonts::new(&theme::TYPEFACE).unwrap();
+    let mut system = Fonts::new(&Typeface::SYSTEM).unwrap();
+    let ours = fonts.line(text, theme::BODY, None).width;
+    let theirs = system.line(text, theme::BODY, None).width;
+    assert!((ours - theirs).abs() > 0.5, "{ours} {theirs}");
 }

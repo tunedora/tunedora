@@ -129,7 +129,7 @@ impl Gallery {
         }
         let count = top.cut_right(160.0);
         let painted = format!("Painted {}", self.painted);
-        ui.label(&painted, count, theme::SMALL, theme::G6);
+        ui.label(&painted, count, theme::VALUE, theme::G6);
 
         all.cut_left(18.0);
         all.cut_right(18.0);
@@ -330,6 +330,7 @@ fn main() {
         title: "Tunedora Kit",
         size: (760.0, 480.0),
         background: theme::G1,
+        typeface: theme::TYPEFACE,
         visible: true,
     };
     let show = Show {
@@ -343,7 +344,10 @@ fn main() {
 fn shot(file: &str, scale: f32) {
     let size = (760.0, 480.0);
     let pixels = ((size.0 * scale) as u32, (size.1 * scale) as u32);
-    let (mut fonts, mut scene) = (Fonts::new().expect("글꼴"), Scene::new(theme::G1));
+    let (mut fonts, mut scene) = (
+        Fonts::new(&theme::TYPEFACE).expect("글꼴"),
+        Scene::new(theme::G1),
+    );
     let (mut kit, mut gallery) = (Kit::default(), Gallery::new());
     gallery.picked = Some(2);
     let mut play = |event: Option<&Event>| {
