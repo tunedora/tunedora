@@ -2,7 +2,9 @@
 #![cfg(windows)]
 
 pub mod audio;
+pub mod console;
 pub mod event;
+pub mod midi;
 pub mod thread;
 mod time;
 
