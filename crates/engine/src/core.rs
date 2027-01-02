@@ -100,6 +100,8 @@ pub struct Stats {
     pub wake: Histogram,
     /// 재생 위치를 묻는 데 걸린 시간
     pub clock_call: Histogram,
+    /// 쓴 소리가 들릴 때까지. 장치와 운영체제가 쌓아 둔 몫이다
+    pub output: Histogram,
     /// 건반을 누른 때부터 그 소리가 들릴 때까지
     pub live: Histogram,
     /// 마감을 넘겨 쓴 블록 수
@@ -177,6 +179,17 @@ impl EngineCore {
         self.inputs.iter_mut().for_each(discard);
         self.rewind();
         self.last_start = None;
+    }
+
+    /// 다시 연 미디 입력의 큐를 꽂는다. 메인이 엔진을 들고 있을 때만 부른다
+    pub fn set_input(&mut self, n: usize, queue: Consumer<MidiMsg>) {
+        if let Some(old) = self.inputs.get_mut(n) {
+            *old = queue;
+        }
+    }
+
+    pub fn meters(&self) -> &MeterBoard {
+        &self.meters
     }
 
     pub fn rate(&self) -> u32 {

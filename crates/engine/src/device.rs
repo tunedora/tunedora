@@ -91,6 +91,9 @@ fn turn(port: &mut impl OutputPort, core: &mut EngineCore) -> Result<Exit, Lost>
             c.at.plus_frames(waiting.max(0.0) as i64, rate)
         });
         let began = port.now();
+        if let Some(heard) = heard {
+            core.stats.output.add(heard.since(began));
+        }
         port.write(period, &mut |out| {
             core.fill(out, channels, BlockTime { start, heard });
         })?;
