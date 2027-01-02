@@ -12,6 +12,8 @@ use std::{fs, io, process};
 
 /// 살아 있는 동안 잡고 있는 파일
 const OPEN: &str = "open";
+/// `open`이 없는 폴더가 이보다 오래됐으면 끝내다가 다 못 지운 것이다
+const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 /// 이만큼까지 남긴다
 const KEEP: usize = 10;
 
@@ -153,7 +155,17 @@ impl Lost {
 
     fn look(folder: PathBuf) -> Option<Self> {
         // 다른 튠도라가 쓰고 있거나 막 만들었거나 지우는 중이면 잃어버린 것이 아니다
-        let hold = Hold::take_existing(&folder.join(OPEN)).ok()??;
+        let hold = match Hold::take_existing(&folder.join(OPEN)) {
+            Ok(hold) => hold?,
+            Err(e) => {
+                let age = || fs::metadata(&folder).ok()?.modified().ok()?.elapsed().ok();
+                if e.kind() == io::ErrorKind::NotFound && age().is_some_and(|a| a > STALE) {
+                    remove_saves(&folder);
+                    let _ = fs::remove_dir(&folder);
+                }
+                return None;
+            }
+        };
         let Some(last) = saves(&folder).ok()?.pop() else {
             // 하나도 적기 전에 꺼졌다
             let _ = clear(&folder, hold);

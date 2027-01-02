@@ -366,3 +366,19 @@ fn a_great_many_lanes_open_quickly() {
     assert_eq!(read(&v).unwrap().lanes().len(), 200_000);
     assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
 }
+
+/// 조그만 글자로 메모리를 잡아먹는 파일
+#[test]
+fn files_stuffed_with_junk_are_refused() {
+    let stuffed = |what: &str, count: usize| {
+        let junk = vec![what; count].join(",");
+        let json = String::from_utf8(Project::new().to_json().unwrap()).unwrap();
+        Project::from_json(
+            json.replacen('{', &format!(r#"{{"junk":[{junk}],"#), 1)
+                .as_bytes(),
+        )
+    };
+    assert!(stuffed("0", 1000).is_ok());
+    assert_eq!(stuffed("0", 10_000_001).unwrap_err(), FileError::TooBig);
+    assert_eq!(stuffed("{}", 1_500_000).unwrap_err(), FileError::TooBig);
+}

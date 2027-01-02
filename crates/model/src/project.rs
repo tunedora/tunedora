@@ -395,8 +395,8 @@ impl Cost for Pattern {
 
 impl Cost for Part {
     fn beyond(&self, other: Option<&Self>) -> usize {
-        /// 모르는 칸이 붙은 노트 하나에 드는 바이트. 어림한 값이다
-        const EACH: usize = 200;
+        /// 모르는 칸이 붙은 노트 하나에 드는 바이트. 칸은 함께 쓰므로 표의 한 칸이다. 어림한 값이다
+        const EACH: usize = 50;
         let shared = |extra: &Arc<_>| {
             let twin = other.and_then(|o| o.note_extra.as_ref());
             twin.is_some_and(|t| Arc::ptr_eq(extra, t))

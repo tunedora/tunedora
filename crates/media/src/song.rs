@@ -42,9 +42,18 @@ impl Song {
     }
 
     fn read_up_to(file: Arc<[u8]>, limit: u64) -> Result<Self, SongError> {
-        let mut zip = ZipArchive::new(Cursor::new(Arc::clone(&file)))?;
+        let broken = |e: ZipError| match e {
+            // 곡이었던 것과 처음부터 아닌 것을 가린다
+            ZipError::InvalidArchive(_) if !file.starts_with(b"PK") => SongError::NotASong,
+            e => SongError::Damaged(e.to_string()),
+        };
+        let mut zip = ZipArchive::new(Cursor::new(Arc::clone(&file))).map_err(broken)?;
         if zip.len() > MAX_ENTRIES {
             return Err(SongError::TooBig);
+        }
+        // 한 자료를 여러 항목이 함께 가리키면 옮겨 적을 때 터무니없이 커진다
+        if zip.has_overlapping_entries()? {
+            return Err(SongError::Damaged("overlapping entries".into()));
         }
         let at = zip.index_for_name(PROJECT).ok_or(SongError::NotASong)?;
         let mut project = Vec::new();
@@ -59,8 +68,17 @@ impl Song {
         Ok(Self { project, rest })
     }
 
-    /// 파일에 적을 내용. 같은 곡이면 늘 같다
+    /// 파일에 적을 내용. 같은 곡이면 늘 같다.
+    ///
+    /// 다시 열지 못할 만큼 크면 적지 않는다.
     pub fn write(&self) -> Result<Vec<u8>, SongError> {
+        self.write_up_to(MAX_PROJECT)
+    }
+
+    fn write_up_to(&self, limit: u64) -> Result<Vec<u8>, SongError> {
+        if self.project.len() as u64 > limit {
+            return Err(SongError::TooBig);
+        }
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         zip.start_file(PROJECT, options)?;
@@ -95,10 +113,7 @@ impl error::Error for SongError {}
 
 impl From<ZipError> for SongError {
     fn from(e: ZipError) -> Self {
-        match e {
-            ZipError::InvalidArchive(_) => Self::NotASong,
-            e => Self::Damaged(e.to_string()),
-        }
+        Self::Damaged(e.to_string())
     }
 }
 
@@ -163,6 +178,10 @@ mod tests {
         let read = |limit| Song::read_up_to(file.clone().into(), limit);
         assert!(matches!(read(9_999_999), Err(SongError::TooBig)));
         assert!(read(10_000_000).is_ok());
+        // 다시 열지 못할 것은 적지도 않는다
+        let song = Song::new(vec![b' '; 101]);
+        assert!(matches!(song.write_up_to(100), Err(SongError::TooBig)));
+        assert!(song.write_up_to(101).is_ok());
     }
 
     #[test]
@@ -175,6 +194,33 @@ mod tests {
             .unwrap();
         let file = zip.finish().unwrap().into_inner();
         assert!(matches!(Song::read(file), Err(SongError::NotASong)));
+    }
+
+    #[test]
+    fn a_song_cut_short_is_damaged() {
+        let file = from_the_future(b"project");
+        let cut = &file[..file.len() - 40];
+        assert!(matches!(Song::read(cut), Err(SongError::Damaged(_))));
+    }
+
+    /// 항목 여럿이 한 자료를 가리키게 목차를 고친다
+    #[test]
+    fn entries_that_share_their_data_are_refused() {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for name in [PROJECT, "a", "b"] {
+            zip.start_file(name, stored).unwrap();
+            zip.write_all(&[1; 1000]).unwrap();
+        }
+        let mut file = zip.finish().unwrap().into_inner();
+        assert!(Song::read(file.clone()).is_ok());
+        // 목차의 항목은 PK\x01\x02로 시작하고 42번째 바이트에 자료의 자리를 적는다
+        let entries: Vec<usize> = (0..file.len() - 4)
+            .filter(|n| file[*n..].starts_with(b"PK\x01\x02"))
+            .collect();
+        let place = file[entries[1] + 42..entries[1] + 46].to_vec();
+        file[entries[2] + 42..entries[2] + 46].copy_from_slice(&place);
+        assert!(matches!(Song::read(file), Err(SongError::Damaged(_))));
     }
 
     #[test]

@@ -28,8 +28,7 @@ pub fn replace(path: &Path, backup: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
         return Err(io::ErrorKind::PermissionDenied.into()); // 기다려도 풀리지 않는다
     }
-    let temp = Temp::new(path);
-    let mut file = File::create_new(&temp.0)?;
+    let (temp, mut file) = Temp::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
@@ -158,6 +157,8 @@ fn is_busy(e: &io::Error) -> bool {
     const ALREADY_EXISTS: i32 = 183;
     const UNABLE_TO_REMOVE_REPLACED: i32 = 1175;
     const UNABLE_TO_MOVE_REPLACEMENT: i32 = 1176;
+    /// 앞의 것만 옮겨졌는데 그 자리를 다른 튠도라가 막 채웠다. 우리 것은 제 이름으로 남아 있다
+    const ONLY_MOVED_REPLACED: i32 = 1177;
     matches!(
         e.raw_os_error(),
         Some(
@@ -167,6 +168,7 @@ fn is_busy(e: &io::Error) -> bool {
                 | ALREADY_EXISTS
                 | UNABLE_TO_REMOVE_REPLACED
                 | UNABLE_TO_MOVE_REPLACEMENT
+                | ONLY_MOVED_REPLACED
         )
     )
 }
@@ -186,13 +188,21 @@ fn is_unsupported(e: &io::Error) -> bool {
 struct Temp(PathBuf);
 
 impl Temp {
-    /// `곡.tune.<프로세스>-<차례>.tmp`
-    fn new(path: &Path) -> Self {
+    /// `곡.tune.<프로세스>-<차례>.tmp`를 만든다.
+    ///
+    /// 프로세스 번호는 다시 쓰이므로 예전에 꺼지며 남은 것과 이름이 같을 수 있다. 그러면 다음 차례로 한다.
+    fn create(path: &Path) -> io::Result<(Self, File)> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let turn = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut name = OsString::from(path.file_name().unwrap_or_default());
-        name.push(format!(".{}-{turn}.tmp", process::id()));
-        Self(path.with_file_name(name))
+        loop {
+            let turn = NEXT.fetch_add(1, Ordering::Relaxed);
+            let mut name = OsString::from(path.file_name().unwrap_or_default());
+            name.push(format!(".{}-{turn}.tmp", process::id()));
+            let temp = path.with_file_name(name);
+            match File::create_new(&temp) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                result => return Ok((Self(temp), result?)),
+            }
+        }
     }
 
     /// `path`를 쓰다가 만든 이름인가

@@ -25,6 +25,11 @@ const MAJOR: u32 = 1;
 /// 칸이 늘면 오른다. 이보다 큰 파일도 연다
 const MINOR: u32 = 0;
 
+/// 물건과 값의 수. 이보다 많으면 적지도 읽지도 않는다. 노트 하나에 물건 하나와 쉼표 다섯이 든다.
+/// 모르는 칸은 글자의 백 배가 넘는 메모리를 쓸 수 있어서 글자 수만으로는 막지 못한다 `[측정]`
+const MAX_OBJECTS: usize = 1_500_000;
+const MAX_VALUES: usize = 10_000_000;
+
 /// 곡을 읽지 못한 까닭
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileError {
@@ -34,6 +39,8 @@ pub enum FileError {
     TooNew {
         major: u32,
     },
+    /// 담은 것이 너무 많다
+    TooBig,
     Broken(Broken),
 }
 
@@ -136,11 +143,14 @@ impl Project {
             assets: rows(self.assets.iter().map(|(k, v)| (*k, v))),
             extra: self.extra.clone(),
         };
-        Ok(serde_json::to_vec(&song)?)
+        let json = serde_json::to_vec(&song)?;
+        check_size(&json)?;
+        Ok(json)
     }
 
     /// 읽고 검사한다. 하나라도 말이 안 되면 열지 않는다
     pub fn from_json(json: &[u8]) -> Result<Self, FileError> {
+        check_size(json)?;
         #[derive(Deserialize)]
         struct Head {
             format: [u32; 2],
@@ -184,6 +194,18 @@ impl Project {
         project.check()?;
         Ok(project)
     }
+}
+
+fn check_size(json: &[u8]) -> Result<(), FileError> {
+    let (mut objects, mut values) = (0, 0);
+    for byte in json {
+        objects += usize::from(*byte == b'{');
+        values += usize::from(*byte == b',');
+    }
+    if objects > MAX_OBJECTS || values > MAX_VALUES {
+        return Err(FileError::TooBig);
+    }
+    Ok(())
 }
 
 fn table<K: Id, V>(rows: Vec<Row<K, V>>, last: &mut u64) -> Result<Table<K, V>, Broken> {
