@@ -2,7 +2,11 @@
 //!
 //! `-- --shot FILE SCALE`을 붙이면 창 없이 그려서 BMP로 적는다.
 
-#![allow(clippy::needless_range_loop, reason = "번호로 여러 줄을 함께 본다")]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    reason = "보여 주는 것이라 짧게 적는다"
+)]
 
 use std::time::Instant;
 use tunedora_platform::screen::{

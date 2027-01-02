@@ -1,9 +1,11 @@
 mod bundle;
 mod deps;
+mod licenses;
 mod rules;
 mod uses;
 
 use deps::Violation;
+use licenses::Problem;
 use rules::Broken;
 use std::process::{Command, ExitCode};
 use std::{env, fs, path::Path};
@@ -13,8 +15,9 @@ fn main() -> ExitCode {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["check-deps"] => run_check(),
         ["bundle"] => run_bundle(),
+        ["licenses"] => run_licenses(),
         _ => {
-            eprintln!("사용법: cargo xtask <check-deps | bundle>");
+            eprintln!("사용법: cargo xtask <check-deps | bundle | licenses>");
             ExitCode::from(2)
         }
     }
@@ -30,6 +33,44 @@ fn run_bundle() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_licenses() -> ExitCode {
+    let found = metadata(&["--filter-platform", "x86_64-pc-windows-msvc"]).and_then(|m| {
+        let found = licenses::check(&m);
+        found.ok_or_else(|| "cargo metadata".into())
+    });
+    match found {
+        Ok((count, problems)) if problems.is_empty() => {
+            println!("외부 크레이트 {count}개 라이선스 검사를 통과했습니다.");
+            ExitCode::SUCCESS
+        }
+        Ok((_, problems)) => {
+            for p in &problems {
+                eprintln!("{}", describe_license(p));
+            }
+            eprintln!("라이선스 문제가 {}건 있습니다.", problems.len());
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn describe_license(p: &Problem) -> String {
+    match p {
+        Problem::Unknown { krate, license } => format!(
+            "{krate} 크레이트의 라이선스({license})가 허용 목록에 없습니다. 함께 배포할 수 있는지 확인한 뒤 xtask/src/licenses.rs의 목록에 추가하거나 다른 크레이트를 사용하세요."
+        ),
+        Problem::Missing(krate) => {
+            format!("{krate} 크레이트에 라이선스 정보가 없습니다. 소스를 직접 확인하세요.")
+        }
+        Problem::Abi { krate, license } => format!(
+            "플러그인 규격 크레이트(MIT)가 {license} 라이선스의 {krate} 크레이트에 의존합니다. MIT로 공개할 수 없으니 의존을 제거하세요."
+        ),
     }
 }
 
@@ -70,15 +111,7 @@ fn check_deps() -> Result<(usize, Vec<String>), Error> {
         Broken::Row(line) => format!("docs/architecture.md 의존 표의 줄을 읽을 수 없습니다 ({line}). 허용 칸에는 \"없음\", \"전부\", 백틱으로 감싼 크레이트 이름 목록만 쓰고 설명은 표 밖에 적으세요"),
     })?;
 
-    let out = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(root)
-        .output()?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into());
-    }
-    let crates =
-        deps::from_metadata(&serde_json::from_slice(&out.stdout)?).ok_or("cargo metadata")?;
+    let crates = deps::from_metadata(&metadata(&["--no-deps"])?).ok_or("cargo metadata")?;
 
     let mut problems: Vec<String> = deps::check(&rules, &crates).iter().map(describe).collect();
     for (file, misuse) in uses::check(&crates)? {
@@ -96,6 +129,19 @@ fn check_deps() -> Result<(usize, Vec<String>), Error> {
         });
     }
     Ok((crates.len(), problems))
+}
+
+/// 워크스페이스를 `cargo metadata`로 읽는다
+fn metadata(options: &[&str]) -> Result<serde_json::Value, Error> {
+    let out = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
+        .args(["metadata", "--format-version", "1"])
+        .args(options)
+        .current_dir(root()?)
+        .output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into());
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
 }
 
 fn describe(v: &Violation) -> String {
