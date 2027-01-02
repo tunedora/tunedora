@@ -1,0 +1,10 @@
+# 오디오 스레드에서 쓰면 안 되는 것을 통째로 막는다. 다른 스레드에서 꼭 필요하면
+# 그 줄에 #[allow(clippy::disallowed_types)]와 까닭을 적는다.
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "오디오 스레드를 멈출 수 있다. base::ring을 쓴다" },
+    { path = "std::sync::RwLock", reason = "오디오 스레드를 멈출 수 있다. base::ring을 쓴다" },
+    { path = "std::sync::Condvar", reason = "오디오 스레드를 멈출 수 있다" },
+    { path = "std::sync::mpsc::Sender", reason = "할당하고 기다릴 수 있다. base::ring을 쓴다" },
+    { path = "std::sync::mpsc::SyncSender", reason = "기다릴 수 있다. base::ring을 쓴다" },
+    { path = "std::sync::mpsc::Receiver", reason = "기다릴 수 있다. base::ring을 쓴다" },
+]

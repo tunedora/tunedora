@@ -52,6 +52,10 @@ tunedora-limiter = { path = "plugins/limiter" }
 tunedora-sampler = { path = "plugins/sampler" }
 tunedora-wavetable-synth = { path = "plugins/wavetable-synth" }
 
+# 소리 계산은 최적화를 끄면 수십 배 느려서 시험도 못 돌린다
+[profile.dev]
+opt-level = 1
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

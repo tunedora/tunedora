@@ -127,6 +127,9 @@ version = "0.0.0"
 [[package]]
 name = "tunedora-engine"
 version = "0.0.0"
+dependencies = [
+ "tunedora-base",
+]
 
 [[package]]
 name = "tunedora-eq-filter"
