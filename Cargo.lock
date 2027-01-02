@@ -324,6 +324,10 @@ version = "0.0.0"
 [[package]]
 name = "tunedora-command"
 version = "0.0.0"
+dependencies = [
+ "tunedora-base",
+ "tunedora-model",
+]
 
 [[package]]
 name = "tunedora-compressor"
@@ -367,6 +371,9 @@ dependencies = [
 [[package]]
 name = "tunedora-model"
 version = "0.0.0"
+dependencies = [
+ "tunedora-base",
+]
 
 [[package]]
 name = "tunedora-platform"
