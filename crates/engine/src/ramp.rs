@@ -39,10 +39,6 @@ impl Ramp {
         self.now
     }
 
-    pub fn now(&self) -> f32 {
-        self.now
-    }
-
     /// 다 갔으면 그 값
     pub fn settled(&self) -> Option<f32> {
         (self.left == 0).then_some(self.now)
