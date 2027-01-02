@@ -53,6 +53,10 @@ impl Draft {
         self.0.tempo = tempo;
     }
 
+    pub fn set_swing(&mut self, swing: f32) {
+        self.0.swing = swing;
+    }
+
     pub fn set_signature(&mut self, signature: Signature) {
         self.0.signature = signature;
     }

@@ -24,12 +24,14 @@ impl Project {
     /// 말이 되는 곡인지 본다. 명령으로 만든 곡은 늘 통과한다. 파일에서 읽은 것에 쓴다
     pub fn check(&self) -> Result<(), Broken> {
         limits::signature(self.signature)?;
+        limits::swing(self.swing)?;
         for (_, a) in self.assets.iter() {
             limits::asset(a)?;
         }
         self.check_inserts()?;
         for (_, c) in self.channels.iter() {
             limits::name(&c.name)?;
+            limits::swing_mix(c.swing)?;
             limits::gain(c.gain)?;
             limits::pan(c.pan)?;
             c.out.map_or(Ok(()), |out| there(&self.inserts, out))?;

@@ -488,6 +488,8 @@ name = "tunedora-engine"
 version = "0.0.0"
 dependencies = [
  "tunedora-base",
+ "tunedora-dsp",
+ "tunedora-model",
 ]
 
 [[package]]
