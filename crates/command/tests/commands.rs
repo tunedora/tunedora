@@ -6,7 +6,8 @@ use tunedora_command::{
     ChannelSet, ClipSet, Command, Executor, Fault, InsertSet, NewSource, PatternSet, Ref, TempId,
 };
 use tunedora_model::{
-    Asset, AssetId, ChannelId, ClipId, ClipSource, Id, InsertId, LaneId, NoteRef, PatternId, Source,
+    Asset, AssetId, ChannelId, ClipId, ClipSource, Id, InsertId, LaneId, NoteRef, PatternId,
+    Project, Source,
 };
 
 fn insert(e: &mut Executor, name: &str) -> InsertId {
@@ -462,4 +463,56 @@ fn new_notes_come_back_with_their_ids() {
     let notes = pattern.parts.get(done.id(A).unwrap()).unwrap().notes();
     let (late, early) = (done.notes[0], done.notes[1]);
     assert!(notes.iter().map(|n| n.id).eq([early, late]));
+}
+
+/// 노브 값은 곡에 적히고, 되돌아가고, 저장했다 열어도 같다
+#[test]
+fn a_plugin_knob_is_part_of_the_song() {
+    let mut e = executor();
+    let (kick, ..) = drop_a_kick(&mut e);
+    let turn = |id, value| {
+        let id_ = kick.into();
+        let set = ChannelSet::Param { id, value };
+        vec![Command::SetChannel { id: id_, set }]
+    };
+    let knobs = |e: &Executor| {
+        let Source::Sample(s) = &e.project().channels().get(kick).unwrap().source else {
+            panic!();
+        };
+        s.params.iter().collect::<Vec<_>>()
+    };
+    let plain = e.project().to_json().unwrap();
+    run(&mut e, turn(2, -7.25)).unwrap();
+    run(&mut e, turn(1, 3.0)).unwrap();
+    run(&mut e, turn(2, 1.5)).unwrap();
+    assert_eq!(knobs(&e), [(1, 3.0), (2, 1.5)]);
+    let json = e.project().to_json().unwrap();
+    assert!(Project::from_json(&json).unwrap() == *e.project());
+
+    for broken in [f64::NAN, f64::INFINITY] {
+        let fault = run(&mut e, turn(1, broken)).unwrap_err().fault;
+        assert!(matches!(fault, Fault::OutOfRange { what: "param", .. }));
+    }
+    for _ in 0..3 {
+        e.undo(user()).unwrap();
+    }
+    assert!(knobs(&e).is_empty());
+    assert_eq!(e.project().to_json().unwrap(), plain);
+}
+
+#[test]
+fn an_empty_channel_has_no_knobs() {
+    let mut e = executor();
+    let add = Command::AddChannel {
+        temp: A,
+        name: "Empty".into(),
+        at: None,
+    };
+    let set = ChannelSet::Param { id: 1, value: 0.0 };
+    let turn = Command::SetChannel {
+        id: Ref::New(A),
+        set,
+    };
+    let fault = run(&mut e, vec![add, turn]).unwrap_err().fault;
+    assert_eq!(fault, Fault::NoSample);
 }

@@ -155,6 +155,11 @@ pub enum ChannelSet {
     Muted(bool),
     /// 곡의 스윙에 곱하는 값
     Swing(f32),
+    /// 채널이 쓰는 악기의 노브. 샘플을 끼운 채널만 된다
+    Param {
+        id: u32,
+        value: f64,
+    },
 }
 
 #[derive(Clone, Debug)]
