@@ -5,7 +5,7 @@
 
 use super::clipboard;
 use super::ime::{self, Composer};
-use super::paint::Canvas;
+use super::paint::{Canvas, Shown};
 use super::scene::{Color, Point, Rect, Scene};
 use super::text::Fonts;
 use std::cell::{Cell, RefCell};
@@ -15,7 +15,7 @@ use std::ptr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    COLORREF, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    COLORREF, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
@@ -172,7 +172,10 @@ pub struct Window {
     scale: Cell<f32>,
     /// 픽셀
     size: Cell<(u32, u32)>,
-    queue: RefCell<VecDeque<Event>>,
+    /// 들어온 것과 그때 함께 누르고 있던 글쇠
+    queue: RefCell<VecDeque<(Event, Mods)>>,
+    /// 지금 앱이 받고 있는 사건의 것
+    mods: Cell<Mods>,
     composer: RefCell<Composer>,
     /// 두 번에 나눠 온 글자의 앞부분
     half: Cell<Option<u16>>,
@@ -200,14 +203,9 @@ impl Window {
         self.scale.get()
     }
 
+    /// 지금 받은 사건이 일어났을 때 함께 누르고 있던 글쇠
     pub fn mods(&self) -> Mods {
-        // SAFETY: 이 스레드가 마지막으로 꺼낸 입력 때의 상태를 묻는다
-        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0.into()) } < 0;
-        Mods {
-            ctrl: down(VK_CONTROL),
-            shift: down(VK_SHIFT),
-            alt: down(VK_MENU),
-        }
+        self.mods.get()
     }
 
     pub fn set_cursor(&self, cursor: Cursor) {
@@ -232,8 +230,15 @@ impl Window {
         }
     }
 
-    /// 마우스를 그 자리에 잡아 두고 움직인 만큼만 받는다. 단추를 떼면 풀린다
-    pub fn grab(&self) {
+    /// 마우스를 그 자리에 잡아 두고 움직인 만큼만 받는다. 단추를 떼면 저절로 풀린다
+    pub fn set_grab(&self, on: bool) {
+        if !on {
+            return self.let_go();
+        }
+        // 사건을 받는 사이에 이미 뗐으면 잡지 않는다. 풀어 줄 사람이 없다
+        if self.held.get() == 0 || self.grabbed.get().is_some() {
+            return;
+        }
         let mut at = POINT::default();
         // SAFETY: 자리를 적을 곳을 준다
         if unsafe { GetCursorPos(&raw mut at) }.is_ok() {
@@ -268,20 +273,32 @@ impl Window {
         }
     }
 
-    pub fn copy(&self, text: &str) {
-        clipboard::write(self.handle, text);
+    /// 못 했으면 거짓. 다른 프로그램이 클립보드를 쥐고 있을 때다
+    pub fn copy(&self, text: &str) -> bool {
+        clipboard::write(self.handle, text)
     }
 
     /// 복사해 둔 글이 있으면 [`Event::Text`]로 온다
     pub fn paste(&self) {
         if let Some(text) = clipboard::read(self.handle).filter(|t| !t.is_empty()) {
-            self.push(Event::Text(text));
+            self.type_in(text);
         }
+    }
+
+    /// 사람이 친 것처럼 글을 넣는다. 이미 줄을 선 것보다 먼저 온다
+    pub fn type_in(&self, text: String) {
+        let event = (Event::Text(text), self.mods.get());
+        self.queue.borrow_mut().push_front(event);
     }
 
     /// 이번 일을 마치면 창을 닫는다
     pub fn close(&self) {
         self.closed.set(true);
+    }
+
+    fn is_shown(&self) -> bool {
+        let (w, h) = self.size.get();
+        w > 0 && h > 0
     }
 
     /// 지금까지 화면을 다시 그린 횟수
@@ -290,16 +307,19 @@ impl Window {
     }
 
     fn push(&self, event: Event) {
+        // 앱이 받을 때는 이미 떼었을 수 있다. 일어난 때의 것을 함께 적는다
+        let mods = held_mods();
         let mut queue = self.queue.borrow_mut();
         // 밀린 움직임은 마지막 것만 본다
         match (queue.back_mut(), &event) {
-            (Some(Event::Move(last)), Event::Move(now)) => *last = *now,
-            (Some(Event::Drag { dx, dy }), Event::Drag { dx: x, dy: y }) => {
+            (Some((Event::Move(last), m)), Event::Move(now)) => (*last, *m) = (*now, mods),
+            (Some((Event::Drag { dx, dy }, m)), Event::Drag { dx: x, dy: y }) => {
                 *dx += x;
                 *dy += y;
+                *m = mods;
             }
-            (Some(Event::Resize), Event::Resize) => {}
-            _ => queue.push_back(event),
+            (Some((Event::Resize, _)), Event::Resize) => {}
+            _ => queue.push_back((event, mods)),
         }
     }
 
@@ -432,6 +452,17 @@ impl Window {
     }
 }
 
+/// Windows가 마지막으로 꺼내 준 입력 때 누르고 있던 글쇠
+fn held_mods() -> Mods {
+    // SAFETY: 묻기만 한다
+    let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0.into()) } < 0;
+    Mods {
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+        alt: down(VK_MENU),
+    }
+}
+
 fn halves(l: LPARAM) -> (i32, i32) {
     (i32::from(l.0 as i16), i32::from((l.0 >> 16) as i16))
 }
@@ -441,6 +472,8 @@ pub struct Stage {
     window: Rc<Window>,
     /// 도는 동안 빌려 둔다. 창 함수가 그 안에서 다시 부르면 아무것도 하지 않는다
     parts: RefCell<Parts>,
+    /// 타이머가 켜져 있다
+    ticking: Cell<bool>,
 }
 
 struct Parts {
@@ -454,11 +487,16 @@ struct Parts {
     unpainted: bool,
     /// 이때가 되면 다시 적는다
     due: Option<Instant>,
+    /// 그래픽 장치를 만들지 못했다. 이때까지는 그려 보지 않는다
+    broken_until: Option<Instant>,
 }
 
 const CLASS: PCWSTR = w!("TunedoraWindow");
-/// 창을 끌거나 크기를 바꾸는 동안 쓰는 타이머
-const MODAL: usize = 1;
+/// 앱이 정한 때가 있는 동안 켜 두는 타이머. 창을 끌거나 메뉴를 열면 Windows가 줄을 대신 돌리는데,
+/// 그동안에도 이것은 온다
+const TICK: usize = 1;
+/// 그릴 수 없을 때 다시 해 보는 사이
+const RETRY: Duration = Duration::from_millis(500);
 
 impl Stage {
     pub fn new(options: &Options, app: Box<dyn App>) -> Result<Box<Self>> {
@@ -467,6 +505,7 @@ impl Stage {
             scale: Cell::new(1.0),
             size: Cell::new((0, 0)),
             queue: RefCell::default(),
+            mods: Cell::default(),
             composer: RefCell::default(),
             half: Cell::new(None),
             cursor: Cell::default(),
@@ -478,17 +517,32 @@ impl Stage {
             painted: Cell::new(0),
         });
         window.measure();
+        // 만들다 실패하면 창이 남지 않게 함께 없앤다
+        let parts = (|| {
+            let canvas = Canvas::new(window.handle, window.size.get())?;
+            Ok((canvas, Fonts::new()?))
+        })();
+        let (canvas, fonts) = match parts {
+            Ok(parts) => parts,
+            Err(e) => {
+                // SAFETY: 방금 만든 창이고 아직 아무도 쓰지 않는다
+                let _ = unsafe { DestroyWindow(window.handle) };
+                return Err(e);
+            }
+        };
         let stage = Box::new(Self {
             parts: RefCell::new(Parts {
                 app,
-                canvas: Canvas::new(window.handle, window.size.get())?,
-                fonts: Fonts::new()?,
+                canvas,
+                fonts,
                 scene: Scene::new(options.background),
                 stale: true,
                 unpainted: false,
                 due: None,
+                broken_until: None,
             }),
             window,
+            ticking: Cell::new(false),
         });
         let handle = stage.window.handle;
         // SAFETY: `stage`는 상자에 있어 움직이지 않고, 사라질 때 창을 먼저 없앤다
@@ -496,7 +550,7 @@ impl Stage {
             SetWindowLongPtrW(handle, GWLP_USERDATA, ptr::from_ref(&*stage) as isize);
         }
         ime::set_enabled(handle, false);
-        stage.step()?;
+        stage.step();
         if options.visible {
             // SAFETY: 살아 있는 창이다. 첫 장을 그린 뒤에 띄워서 빈 창이 보이지 않는다
             let _ = unsafe { ShowWindow(handle, SW_SHOW) };
@@ -509,17 +563,30 @@ impl Stage {
     }
 
     /// 쌓인 사건을 앱에 주고, 그릴 것이 있으면 그린다
-    pub fn step(&self) -> Result<()> {
+    pub fn step(&self) {
         let Ok(mut parts) = self.parts.try_borrow_mut() else {
-            return Ok(());
+            return;
         };
-        parts.step(&self.window)
+        parts.step(&self.window);
+        let timed = parts.due.is_some();
+        drop(parts);
+        if self.ticking.replace(timed) != timed {
+            let handle = Some(self.window.handle);
+            // SAFETY: 살아 있는 창이다
+            unsafe {
+                if timed {
+                    SetTimer(handle, TICK, 10, None);
+                } else {
+                    let _ = KillTimer(handle, TICK);
+                }
+            }
+        }
     }
 
     /// 사람이 한 것처럼 사건을 넣는다
-    pub fn send(&self, event: Event) -> Result<()> {
+    pub fn send(&self, event: Event) {
         self.window.push(event);
-        self.step()
+        self.step();
     }
 
     /// 들어온 것을 꺼내 창 함수에 준다. 그만두라고 했으면 거짓
@@ -539,35 +606,37 @@ impl Stage {
     }
 
     /// 창을 닫을 때까지 돈다
-    pub fn run(&self) -> Result<()> {
+    pub fn run(&self) {
         while Self::pump() {
-            self.step()?;
+            self.step();
             if self.window.closed.get() {
                 break;
             }
             self.wait();
         }
-        Ok(())
     }
 
     /// 무엇이 들어오거나, 정한 때가 되거나, 밀린 그림을 낼 수 있을 때까지 잔다
     fn wait(&self) {
-        let parts = self.parts.borrow();
         if !self.window.queue.borrow().is_empty() {
             return;
         }
-        let late = (parts.stale || parts.unpainted) && self.window.size.get() != (0, 0);
-        let ready = [parts.canvas.ready()];
-        let handles = late.then_some(&ready[..]);
+        let parts = self.parts.borrow();
+        let late = (parts.stale || parts.unpainted) && self.window.is_shown();
+        let ready = parts.canvas.ready().filter(|_| late);
         let limit = parts.due.map_or(INFINITE, |due| {
             let left = due.saturating_duration_since(Instant::now());
             // 모자라게 자면 제자리를 돈다
             u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(INFINITE)
         });
         drop(parts);
-        // SAFETY: 핸들은 창이 사는 동안 살아 있다
-        unsafe {
-            MsgWaitForMultipleObjectsEx(handles, limit, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        // SAFETY: 핸들은 그림이 사는 동안 살아 있고, 그동안 아무도 그림을 바꾸지 않는다
+        let woke = unsafe {
+            let handles = ready.as_ref().map(std::slice::from_ref);
+            MsgWaitForMultipleObjectsEx(handles, limit, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        if ready.is_some() && woke == WAIT_OBJECT_0 {
+            self.parts.borrow_mut().canvas.set_ready();
         }
     }
 }
@@ -575,36 +644,54 @@ impl Stage {
 const INFINITE: u32 = u32::MAX;
 
 impl Parts {
-    fn step(&mut self, window: &Window) -> Result<()> {
+    fn step(&mut self, window: &Window) {
         loop {
             // 받는 동안 새 사건이 생길 수 있다
             let event = window.queue.borrow_mut().pop_front();
-            let Some(event) = event else { break };
+            let Some((event, mods)) = event else { break };
+            window.mods.set(mods);
             self.update(window, Some(&event));
             self.stale = true;
+            // 창이 가려져 그릴 차례가 오지 않아도, 앱이 이 사건으로 정할 때를 곧 묻는다
+            let soon = Instant::now() + Duration::from_millis(50);
+            self.due = Some(self.due.map_or(soon, |due| due.min(soon)));
         }
-        let (size, now) = (window.size.get(), Instant::now());
-        let shown = size.0 > 0 && size.1 > 0;
+        let now = Instant::now();
+        let shown = window.is_shown();
         let due = self.due.is_some_and(|due| now >= due);
         // 창이 가려지면 그릴 차례가 오지 않는다. 그래도 정한 때에는 앱을 부른다. 소리 엔진을 돌보는 일이
         // 거기 얹혀 있다
+        let mut next = None;
         if due || (self.stale && shown && self.canvas.is_ready()) {
-            let next = self.update(window, None);
+            let asked = self.update(window, None);
             self.fonts.turn();
-            (self.stale, self.unpainted) = (next == Next::EveryFrame, true);
-            self.due = match next {
+            (self.stale, self.unpainted) = (asked == Next::EveryFrame, true);
+            self.due = match asked {
                 Next::Wait => None,
                 Next::After(wait) => Some(now + wait),
                 Next::EveryFrame => Some(now + Duration::from_millis(50)),
             };
+            next = Some(asked);
         }
-        if self.unpainted && shown && self.canvas.is_ready() {
+        let broken = self.broken_until.is_some_and(|until| now < until);
+        if self.unpainted && shown && !broken && self.canvas.is_ready() {
             self.unpainted = false;
-            if self.canvas.paint(&self.scene, size, window.scale.get())? {
-                window.painted.set(window.painted.get() + 1);
+            let size = window.size.get();
+            match self.canvas.paint(&self.scene, size, window.scale.get()) {
+                Shown::Yes => window.painted.set(window.painted.get() + 1),
+                Shown::Same if next == Some(Next::EveryFrame) => {
+                    // 낸 것이 없으면 다음 장의 신호도 없다. 한 장쯤 쉬지 않으면 쉬지 않고 돈다
+                    self.stale = false;
+                    self.due = Some(now + Duration::from_millis(16));
+                }
+                Shown::Same => {}
+                Shown::Later => {
+                    self.unpainted = true;
+                    self.broken_until = Some(now + RETRY);
+                    self.due = Some(self.due.unwrap_or(now + RETRY));
+                }
             }
         }
-        Ok(())
     }
 
     fn update(&mut self, window: &Window, event: Option<&Event>) -> Next {
@@ -627,7 +714,8 @@ impl Drop for Stage {
 
 /// 창을 띄우고 닫을 때까지 돈다
 pub fn run(options: &Options, app: Box<dyn App>) -> Result<()> {
-    Stage::new(options, app)?.run()
+    Stage::new(options, app)?.run();
+    Ok(())
 }
 
 fn create(options: &Options) -> Result<HWND> {
@@ -748,17 +836,18 @@ impl Stage {
                 // SAFETY: 표시 하나만 끄고 그대로 넘긴다
                 return Some(unsafe { DefWindowProcW(window.handle, msg, w, shown) });
             }
-            WM_IME_STARTCOMPOSITION => {}
+            WM_IME_STARTCOMPOSITION => window.composer.borrow_mut().start(),
             WM_IME_COMPOSITION => window.compose(l.0 as u32),
             WM_IME_ENDCOMPOSITION => window.end_composing(),
             WM_SETFOCUS => window.push(Event::Focus(true)),
             WM_KILLFOCUS => {
                 window.finish_typing();
+                window.lose_hold();
                 window.push(Event::Focus(false));
             }
             WM_SIZE => {
                 window.measure();
-                let _ = self.step();
+                self.step();
             }
             WM_DPICHANGED => {
                 // SAFETY: Windows가 알맞은 자리를 여기에 담아 준다
@@ -777,18 +866,9 @@ impl Stage {
                 let _ = unsafe { ValidateRect(Some(window.handle), None) };
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
-            // 창을 끄는 동안에는 Windows가 줄을 대신 돌린다. 그동안에도 미터는 움직여야 한다
-            WM_ENTERSIZEMOVE => {
-                // SAFETY: 살아 있는 창이다
-                unsafe { SetTimer(Some(window.handle), MODAL, 10, None) };
-            }
-            WM_EXITSIZEMOVE => {
-                // SAFETY: 살아 있는 창이다
-                let _ = unsafe { KillTimer(Some(window.handle), MODAL) };
-            }
-            WM_TIMER if w.0 == MODAL => {
-                let _ = self.step();
-            }
+            WM_TIMER if w.0 == TICK => self.step(),
+            // Alt만 눌렀다 떼면 없는 메뉴를 열려고 멈춰 선다
+            WM_SYSCOMMAND if w.0 & 0xfff0 == SC_KEYMENU as usize && l.0 == 0 => {}
             WM_GETMINMAXINFO => {
                 let s = window.scale.get();
                 // SAFETY: Windows가 적을 곳을 준다
@@ -811,6 +891,7 @@ mod tests {
     use windows::Win32::UI::Input::Ime::{
         ImmGetContext, ImmReleaseContext, ImmSetCompositionStringW, SCS_SETSTR,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
 
     const INK: Color = Color::rgb(0xf0_8a_4b);
 
@@ -866,7 +947,7 @@ mod tests {
     fn settle(stage: &Stage) {
         for _ in 0..200 {
             Stage::pump();
-            stage.step().unwrap();
+            stage.step();
             let idle = !stage.parts.borrow().stale && !stage.parts.borrow().unpainted;
             if idle && stage.window.queue.borrow().is_empty() {
                 return;
@@ -893,12 +974,12 @@ mod tests {
         for n in 0..50 {
             // 움직여도 달라지는 것이 없으면 그리지 않는다
             message(&stage, WM_MOUSEMOVE, 0, at(50 + n, 60));
-            stage.step().unwrap();
+            stage.step();
         }
         settle(&stage);
         assert_eq!(stage.window.painted(), before);
         assert!(!diary.borrow().seen.is_empty());
-        stage.send(Event::Text("가".into())).unwrap();
+        stage.send(Event::Text("가".into()));
         settle(&stage);
         assert_eq!(stage.window.painted(), before + 1);
     }
@@ -969,19 +1050,146 @@ mod tests {
         assert_eq!(seen.iter().filter(|e| **e == Event::Cancel).count(), 1);
     }
 
+    /// 정한 시간 동안 진짜로 돈다. 그사이 앱을 부른 횟수와 그린 횟수를 돌려준다
+    fn live(stage: &Stage, calls: &Cell<u32>, time: Duration) -> (u32, u64) {
+        let (began, painted) = (Instant::now(), stage.window.painted());
+        calls.set(0);
+        while began.elapsed() < time {
+            assert!(Stage::pump());
+            stage.step();
+            stage.wait();
+        }
+        (calls.get(), stage.window.painted() - painted)
+    }
+
+    /// 부른 횟수를 세고, `moves`면 부를 때마다 그림이 달라진다
+    struct Clock {
+        calls: Rc<Cell<u32>>,
+        next: Next,
+        moves: bool,
+    }
+
+    impl App for Clock {
+        fn update(
+            &mut self,
+            _window: &Window,
+            _fonts: &mut Fonts,
+            scene: &mut Scene,
+            _event: Option<&Event>,
+        ) -> Next {
+            self.calls.set(self.calls.get() + 1);
+            let x = if self.moves {
+                self.calls.get() % 100
+            } else {
+                0
+            };
+            scene.fill(Rect::new(x as f32, 10.0, 20.0, 20.0), 0.0, INK);
+            self.next
+        }
+    }
+
+    fn clock(next: Next, moves: bool) -> (Box<Stage>, Rc<Cell<u32>>) {
+        let calls = Rc::new(Cell::new(0));
+        let app = Clock {
+            calls: Rc::clone(&calls),
+            next,
+            moves,
+        };
+        let options = Options {
+            title: "시험",
+            size: (300.0, 200.0),
+            background: Color::rgb(0x1c_1d_20),
+            visible: false,
+        };
+        (Stage::new(&options, Box::new(app)).unwrap(), calls)
+    }
+
+    const HALF: Duration = Duration::from_millis(500);
+
+    /// 계속 움직이는 화면은 멈추지 않는다. 정한 때마다 부르는 것도 그렇다
     #[test]
-    fn it_paints_when_asked_and_stops_when_not() {
-        let (stage, diary) = stage();
-        diary.borrow_mut().next = Some(Next::After(Duration::from_millis(5)));
-        stage.send(Event::Leave).unwrap();
-        settle(&stage);
-        let due = stage.parts.borrow().due;
-        assert!(due.is_some());
-        std::thread::sleep(Duration::from_millis(8));
-        diary.borrow_mut().next = None;
-        diary.borrow_mut().text = "x".into();
-        let before = stage.window.painted();
-        settle(&stage);
-        assert!(stage.window.painted() > before || stage.parts.borrow().due.is_none());
+    fn a_moving_picture_keeps_moving() {
+        for next in [Next::EveryFrame, Next::After(Duration::from_millis(5))] {
+            let (stage, calls) = clock(next, true);
+            let (called, painted) = live(&stage, &calls, HALF);
+            assert!(
+                called >= 10 && painted >= 10,
+                "{next:?}: {called} {painted}"
+            );
+        }
+    }
+
+    /// 달라지는 것이 없으면, 계속 그리겠다고 해도 쉬지 않고 돌지는 않는다
+    #[test]
+    fn a_still_picture_does_not_spin() {
+        let (stage, calls) = clock(Next::EveryFrame, false);
+        let (called, painted) = live(&stage, &calls, HALF);
+        assert!(
+            (5..120).contains(&called) && painted <= 1,
+            "{called} {painted}"
+        );
+    }
+
+    /// 그래픽 장치가 사라져도 다음 장부터 다시 그린다
+    #[test]
+    fn a_lost_device_comes_back() {
+        let (stage, calls) = clock(Next::After(Duration::from_millis(5)), true);
+        live(&stage, &calls, HALF);
+        for _ in 0..3 {
+            stage.parts.borrow_mut().canvas.lose_device();
+            let (_, painted) = live(&stage, &calls, HALF);
+            assert!(painted >= 5, "{painted}");
+        }
+    }
+
+    /// 글쇠를 이미 뗀 뒤에 받아도, 누를 때 함께 누르고 있던 것을 안다
+    #[test]
+    fn modifiers_belong_to_the_moment_of_the_event() {
+        struct Keys(Rc<RefCell<Vec<Mods>>>);
+        impl App for Keys {
+            fn update(
+                &mut self,
+                window: &Window,
+                _: &mut Fonts,
+                _: &mut Scene,
+                event: Option<&Event>,
+            ) -> Next {
+                if let Some(Event::Key { .. }) = event {
+                    self.0.borrow_mut().push(window.mods());
+                }
+                Next::Wait
+            }
+        }
+        let seen = Rc::new(RefCell::new(vec![]));
+        let options = Options {
+            title: "시험",
+            size: (300.0, 200.0),
+            background: Color::rgb(0),
+            visible: false,
+        };
+        let stage = Stage::new(&options, Box::new(Keys(Rc::clone(&seen)))).unwrap();
+        for ctrl in [true, false] {
+            let mut keys = [0u8; 256];
+            keys[usize::from(VK_CONTROL.0)] = if ctrl { 0x80 } else { 0 };
+            // SAFETY: 이 스레드가 보는 글쇠의 상태만 바꾼다. 진짜 자판은 그대로다
+            unsafe { SetKeyboardState(&keys) }.unwrap();
+            message(&stage, WM_KEYDOWN, usize::from(b'V'), 0);
+        }
+        stage.step();
+        let ctrl = |ctrl| Mods {
+            ctrl,
+            ..Mods::default()
+        };
+        assert_eq!(*seen.borrow(), [ctrl(true), ctrl(false)]);
+    }
+
+    /// 앱이 받기 전에 이미 뗐으면 마우스를 잡지 않는다
+    #[test]
+    fn the_mouse_is_not_grabbed_after_it_was_let_go() {
+        let (stage, _) = stage();
+        message(&stage, WM_LBUTTONDOWN, 1, at(40, 40));
+        message(&stage, WM_LBUTTONUP, 0, at(40, 40));
+        stage.window.set_grab(true);
+        assert!(stage.window.grabbed.get().is_none());
     }
 }

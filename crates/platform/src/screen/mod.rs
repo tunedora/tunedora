@@ -5,6 +5,7 @@
 mod clipboard;
 mod ime;
 mod paint;
+mod quads;
 mod scene;
 mod text;
 mod tiles;

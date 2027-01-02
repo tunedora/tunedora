@@ -61,7 +61,7 @@ impl Rect {
 
     /// 왼쪽을 떼어 준다. 남은 것보다 많이 떼지 않는다
     pub fn cut_left(&mut self, w: f32) -> Self {
-        let w = w.clamp(0.0, self.w);
+        let w = w.min(self.w).max(0.0);
         let cut = Self { w, ..*self };
         self.x += w;
         self.w -= w;
@@ -69,13 +69,13 @@ impl Rect {
     }
 
     pub fn cut_right(&mut self, w: f32) -> Self {
-        let w = w.clamp(0.0, self.w);
+        let w = w.min(self.w).max(0.0);
         self.w -= w;
         Self::new(self.right(), self.y, w, self.h)
     }
 
     pub fn cut_top(&mut self, h: f32) -> Self {
-        let h = h.clamp(0.0, self.h);
+        let h = h.min(self.h).max(0.0);
         let cut = Self { h, ..*self };
         self.y += h;
         self.h -= h;
@@ -83,7 +83,7 @@ impl Rect {
     }
 
     pub fn cut_bottom(&mut self, h: f32) -> Self {
-        let h = h.clamp(0.0, self.h);
+        let h = h.min(self.h).max(0.0);
         self.h -= h;
         Self::new(self.x, self.bottom(), self.w, h)
     }
@@ -115,11 +115,31 @@ impl Color {
 }
 
 pub(super) enum Shape {
-    Fill { rect: Rect, radius: f32 },
-    Stroke { rect: Rect, radius: f32, width: f32 },
-    Line { points: Range<usize>, width: f32 },
-    Area { points: Range<usize> },
-    Text { layout: Rc<Layout>, at: Point },
+    Fill {
+        rect: Rect,
+        radius: f32,
+    },
+    Stroke {
+        rect: Rect,
+        radius: f32,
+        width: f32,
+    },
+    Line {
+        points: Range<usize>,
+        width: f32,
+    },
+    Area {
+        points: Range<usize>,
+    },
+    /// 가운데 줄에서 위아래로 벌어진 막대들
+    Bars {
+        rect: Rect,
+        levels: Range<usize>,
+    },
+    Text {
+        layout: Rc<Layout>,
+        at: Point,
+    },
 }
 
 pub(super) struct Cmd {
@@ -127,6 +147,8 @@ pub(super) struct Cmd {
     pub color: Color,
     /// 이 밖은 그리지 않는다
     pub clip: Rect,
+    /// 그림이 `clip`에 걸려 잘린다. 잘리지 않으면 자르는 일을 건너뛴다
+    pub cut: bool,
     /// 그림이 닿는 곳. `clip` 안이다
     pub bounds: Rect,
     /// 그림이 같으면 같다
@@ -138,6 +160,7 @@ pub struct Scene {
     pub(super) background: Color,
     pub(super) cmds: Vec<Cmd>,
     pub(super) points: Vec<Point>,
+    pub(super) levels: Vec<f32>,
     clip: Rect,
 }
 
@@ -147,6 +170,7 @@ impl Scene {
             background,
             cmds: Vec::new(),
             points: Vec::new(),
+            levels: Vec::new(),
             clip: EVERYWHERE,
         }
     }
@@ -155,6 +179,7 @@ impl Scene {
     pub fn clear(&mut self) {
         self.cmds.clear();
         self.points.clear();
+        self.levels.clear();
         self.clip = EVERYWHERE;
     }
 
@@ -215,6 +240,17 @@ impl Scene {
         }
     }
 
+    /// 파형. 고른 간격으로 잰 크기(0~1)를 가운데 줄에서 위아래로 벌려 그린다. 픽셀 한 줄마다 그 안에서
+    /// 가장 큰 값을 쓰므로 짧은 소리도 사라지지 않는다
+    pub fn wave(&mut self, rect: Rect, levels: &[f32], color: Color) {
+        let from = self.levels.len();
+        self.levels.extend_from_slice(levels);
+        let head = hash(6, &[rect.x, rect.y, rect.w, rect.h]);
+        let hash = levels.iter().fold(head, |h, v| mix(h, v.to_bits().into()));
+        let levels = from..self.levels.len();
+        self.push(Shape::Bars { rect, levels }, color, rect, hash);
+    }
+
     /// 글의 왼쪽 위를 `at`에 놓는다
     pub fn text(&mut self, layout: &Rc<Layout>, at: Point, color: Color) {
         let bounds = Rect::new(at.x, at.y, layout.width, layout.height);
@@ -256,7 +292,8 @@ impl Scene {
         // 가장자리는 옆 픽셀까지 번진다
         let Rect { x, y, w, h } = bounds;
         let whole = [x, y, w, h].iter().all(|v| v.is_finite());
-        let bounds = bounds.inset(-1.0).intersect(&self.clip);
+        let all = bounds.inset(-1.0);
+        let bounds = all.intersect(&self.clip);
         if !whole || bounds.is_empty() || color.0[3] == 0 {
             return;
         }
@@ -267,6 +304,7 @@ impl Scene {
             shape,
             color,
             clip: self.clip,
+            cut: bounds != all,
             bounds,
             hash: edge.into_iter().fold(hash, mix),
         });

@@ -14,6 +14,8 @@ use windows::Win32::UI::Input::Ime::{
 #[derive(Default)]
 pub(super) struct Composer {
     text: String,
+    /// 우리가 먼저 넣은 글. 입력기가 뒤늦게 같은 것을 주면 한 번 버린다
+    ahead: Option<String>,
 }
 
 /// 조합 창이 한 번에 알려 준 것
@@ -30,12 +32,19 @@ impl Composer {
         self.text.is_empty()
     }
 
+    /// 새 조합이 시작됐다. 이제부터 오는 것은 모두 새 글이다
+    pub fn start(&mut self) {
+        self.ahead = None;
+    }
+
     /// 다 된 글이 먼저다. "한" 다음에 "ㄱ"을 치면 둘이 함께 온다
     pub fn take(&mut self, c: Composition) -> Vec<Event> {
         let mut out = Vec::new();
         if let Some(done) = c.done {
             self.text.clear();
-            out.push(Event::Text(done));
+            if self.ahead.take().as_ref() != Some(&done) {
+                out.push(Event::Text(done));
+            }
         }
         if let Some((text, caret)) = c.now {
             self.text.clone_from(&text);
@@ -58,6 +67,7 @@ impl Composer {
         if left.is_empty() {
             vec![clear]
         } else {
+            self.ahead = Some(left.clone());
             vec![Event::Text(left), clear]
         }
     }
@@ -228,6 +238,20 @@ mod tests {
         events.extend(c.end());
         events.extend(c.end()); // 두 번 끝나도 한 번만 넣는다
         assert_eq!(typed(&events), ("한".into(), String::new()));
+    }
+
+    /// 우리가 먼저 넣은 글자를 입력기가 뒤늦게 주어도 한 번만 들어간다. 그 뒤에 같은 글자를 새로 치면 들어간다
+    #[test]
+    fn a_late_answer_does_not_type_twice() {
+        let mut c = Composer::default();
+        let mut events = c.take(step("", Some("한")));
+        events.extend(c.end());
+        events.extend(c.take(step("한", None)));
+        c.start();
+        events.extend(c.take(step("", Some("한"))));
+        events.extend(c.take(step("한", None)));
+        events.extend(c.end());
+        assert_eq!(typed(&events), ("한한".into(), String::new()));
     }
 
     #[test]

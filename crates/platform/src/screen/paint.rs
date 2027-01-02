@@ -1,10 +1,9 @@
 //! 장면을 Direct2D로 그린다.
 
-use super::scene::{Color, Point, Rect, Scene, Shape};
+use super::quads::{Quad, Quads};
+use super::scene::{Cmd, Color, Point, Rect, Scene, Shape};
 use super::tiles::{Area, Tiles};
-use windows::Win32::Foundation::{
-    CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0,
-};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
@@ -13,8 +12,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1DeviceContext4, ID2D1Factory5, ID2D1PathGeometry1, ID2D1SolidColorBrush,
+    D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES1, D2D1CreateFactory, ID2D1Bitmap1,
+    ID2D1DeviceContext4, ID2D1Factory5, ID2D1PathGeometry1, ID2D1SolidColorBrush,
     ID2D1StrokeStyle1,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -22,14 +21,14 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
-    DXGI_SCALING_NONE, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+    DXGI_ERROR_DEVICE_REMOVED, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_SCALING_NONE,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice,
     IDXGIFactory2, IDXGISurface, IDXGISwapChain2,
 };
@@ -45,12 +44,15 @@ struct Gpu {
     pen: ID2D1DeviceContext4,
     brush: ID2D1SolidColorBrush,
     round: ID2D1StrokeStyle1,
+    quads: Quads,
+    plan: Plan,
 }
 
 /// 그림을 쌓아 두는 종이. 다음 장면에서 바뀐 곳만 그 위에 다시 그린다
 struct Sheet {
     texture: ID3D11Texture2D,
     bitmap: ID2D1Bitmap1,
+    target: ID3D11RenderTargetView,
     size: (u32, u32),
 }
 
@@ -72,6 +74,7 @@ impl Gpu {
                 ..Default::default()
             };
             let round = factory.CreateStrokeStyle(&raw const style, None)?;
+            let quads = Quads::new(&device)?;
             Ok(Self {
                 device,
                 copier,
@@ -79,6 +82,8 @@ impl Gpu {
                 pen,
                 brush,
                 round,
+                quads,
+                plan: Plan::default(),
             })
         }
     }
@@ -138,34 +143,204 @@ impl Gpu {
             self.pen
                 .CreateBitmapFromDxgiSurface(&surface, Some(&raw const properties))?
         };
+        let mut target = None;
+        // SAFETY: 위와 같다
+        unsafe { (self.device).CreateRenderTargetView(&texture, None, Some(&raw mut target))? };
         Ok(Sheet {
             texture,
             bitmap,
+            target: target.ok_or(DXGI_ERROR_DEVICE_REMOVED)?,
             size,
         })
     }
 
     /// `areas`만 다시 그린다
-    fn draw(&self, sheet: &Sheet, scene: &Scene, areas: &[Area], scale: f32) -> Result<()> {
+    fn draw(&mut self, sheet: &Sheet, scene: &Scene, areas: &[Area], scale: f32) -> Result<()> {
+        self.plan.make(scene, areas, sheet.size, scale);
+        (self.quads).load(&self.device, &self.copier, &self.plan.quads)?;
         let pen = Pen {
             gpu: self,
             scene,
             scale,
         };
-        // SAFETY: 그리기를 시작하고 끝내는 것이 짝이 맞는다
-        unsafe {
-            self.pen.SetTarget(&sheet.bitmap);
-            self.pen.SetDpi(96.0 * scale, 96.0 * scale);
-            self.pen.BeginDraw();
+        for batch in &self.plan.batches {
+            let size = sheet.size;
+            (self.quads).draw(&self.copier, &sheet.target, size, areas, batch.quads);
+            if batch.rest.is_empty() {
+                continue;
+            }
+            // SAFETY: 그리기를 시작하고 끝내는 것이 짝이 맞는다
+            unsafe {
+                self.pen.SetTarget(&sheet.bitmap);
+                self.pen.SetDpi(96.0 * scale, 96.0 * scale);
+                self.pen.BeginDraw();
+            }
+            let drawn = areas.iter().try_for_each(|a| pen.area(a, &batch.rest));
+            // SAFETY: 위와 같다
+            let ended = unsafe {
+                let ended = self.pen.EndDraw(None, None);
+                self.pen.SetTarget(None);
+                ended
+            };
+            drawn.and(ended)?;
         }
-        let drawn = areas.iter().try_for_each(|a| pen.area(a));
-        // SAFETY: 위와 같다
-        let ended = unsafe {
-            let ended = self.pen.EndDraw(None, None);
-            self.pen.SetTarget(None);
-            ended
+        Ok(())
+    }
+}
+
+/// 그릴 차례를 지키면서 네모끼리, 나머지끼리 묶는다.
+///
+/// 네모는 우리가 직접, 글자와 곡선은 Direct2D가 그린다. 둘을 오갈 때마다 시간이 든다. 서로 겹치지 않으면
+/// 차례를 바꿔도 그림이 같으므로, 겹치는 것만 뒤의 묶음으로 보낸다.
+#[derive(Default)]
+struct Plan {
+    quads: Vec<Quad>,
+    batches: Vec<Batch>,
+    /// 칸마다 거기에 마지막으로 그린 묶음과, 그것이 네모였는지
+    last: Vec<(u16, bool)>,
+    /// 네모마다 들어갈 묶음
+    sorted: Vec<(u16, Quad)>,
+}
+
+#[derive(Default)]
+struct Batch {
+    /// `Plan::quads`에서의 자리와 수. 이것을 먼저 그린다
+    quads: (usize, usize),
+    /// 그다음에 그릴 글자와 곡선. 장면에서의 번호다
+    rest: Vec<u32>,
+}
+
+/// 겹치는지 볼 때 쓰는 칸(픽셀)
+const CELL: f32 = 16.0;
+
+impl Plan {
+    fn make(&mut self, scene: &Scene, areas: &[Area], size: (u32, u32), scale: f32) {
+        let columns = (size.0 as f32 / CELL).ceil().max(1.0) as usize;
+        let rows = (size.1 as f32 / CELL).ceil().max(1.0) as usize;
+        self.last.clear();
+        self.last.resize(columns * rows, (0, true));
+        self.sorted.clear();
+        self.batches.iter_mut().for_each(|b| b.rest.clear());
+        for a in areas {
+            let edges = [a.left, a.top, a.right, a.bottom].map(|v| v as f32);
+            let paper = Quad {
+                rect: edges,
+                clip: edges,
+                radius: 0.0,
+                width: 0.0,
+                color: scene.background.0,
+            };
+            self.sorted.push((0, paper));
+        }
+        for (n, c) in (0u32..).zip(&scene.cmds) {
+            let px = |r: Rect| [r.x, r.y, r.right(), r.bottom()].map(|v| v * scale);
+            let [left, top, right, bottom] = px(c.bounds);
+            let seen = |a: &Area| {
+                left < a.right as f32
+                    && right > a.left as f32
+                    && top < a.bottom as f32
+                    && bottom > a.top as f32
+            };
+            if !areas.iter().any(seen) {
+                continue;
+            }
+            let cell = |v: f32, most: usize| ((v / CELL).max(0.0) as usize).min(most - 1);
+            let (from, to) = (cell(left, columns), cell(right, columns));
+            let (first, end) = (cell(top, rows), cell(bottom, rows));
+            let quad = matches!(
+                c.shape,
+                Shape::Fill { .. } | Shape::Stroke { .. } | Shape::Bars { .. }
+            );
+            // 한 묶음에서는 네모가 먼저다. 글자 위에 얹히는 네모만 다음 묶음으로 간다
+            let after = |(batch, was_quad): (u16, bool)| batch + u16::from(quad && !was_quad);
+            let mut batch = 0;
+            for row in first..=end {
+                let line = &self.last[row * columns..][from..=to];
+                batch = line.iter().fold(batch, |b, l| b.max(after(*l)));
+            }
+            for row in first..=end {
+                self.last[row * columns..][from..=to].fill((batch, quad));
+            }
+            if quad {
+                self.add(scene, c, batch, scale);
+            } else {
+                while self.batches.len() <= batch.into() {
+                    self.batches.push(Batch::default());
+                }
+                self.batches[usize::from(batch)].rest.push(n);
+            }
+        }
+        // 같은 묶음 안에서는 적은 차례 그대로다
+        self.sorted.sort_by_key(|(batch, _)| *batch);
+        self.quads.clear();
+        self.quads.extend(self.sorted.iter().map(|(_, q)| *q));
+        let most = self
+            .sorted
+            .last()
+            .map_or(0, |(batch, _)| usize::from(*batch) + 1);
+        self.batches
+            .resize_with(self.batches.len().max(most), Batch::default);
+        let mut from = 0;
+        for (n, b) in self.batches.iter_mut().enumerate() {
+            let to = self
+                .sorted
+                .partition_point(|(batch, _)| usize::from(*batch) <= n);
+            b.quads = (from, to - from);
+            from = to;
+        }
+    }
+
+    fn add(&mut self, scene: &Scene, c: &Cmd, batch: u16, scale: f32) {
+        let px = |r: Rect| [r.x, r.y, r.right(), r.bottom()].map(|v| (v * scale).round());
+        // 아무리 얇아도 한 픽셀은 된다
+        let whole = |r: Rect| {
+            let [x, y, right, bottom] = px(r);
+            [x, y, right.max(x + 1.0), bottom.max(y + 1.0)]
         };
-        drawn.and(ended)
+        let quad = |rect, radius: f32, width| Quad {
+            rect,
+            clip: px(c.clip),
+            radius: radius * scale,
+            width,
+            color: c.color.0,
+        };
+        match &c.shape {
+            Shape::Fill { rect, radius } => {
+                self.sorted.push((batch, quad(whole(*rect), *radius, 0.0)));
+            }
+            Shape::Stroke {
+                rect,
+                radius,
+                width,
+            } => {
+                let width = (width * scale).round().max(1.0);
+                self.sorted
+                    .push((batch, quad(whole(*rect), *radius, width)));
+            }
+            Shape::Bars { rect, levels } => {
+                let levels = &scene.levels[levels.clone()];
+                let [x, top, right, bottom] = whole(*rect);
+                let (middle, half) = ((top + bottom) / 2.0, (bottom - top) / 2.0);
+                let columns = (right - x) as usize;
+                // 보이는 줄만 만든다
+                let [near, _, far, _] = px(c.bounds);
+                let seen = (near - x).max(0.0) as usize..((far - x).max(0.0) as usize).min(columns);
+                for n in seen {
+                    let from = (n * levels.len() / columns).min(levels.len().saturating_sub(1));
+                    let to = ((n + 1) * levels.len()).div_ceil(columns).max(from + 1);
+                    let loud = levels
+                        .iter()
+                        .take(to)
+                        .skip(from)
+                        .fold(0.0f32, |a, v| a.max(*v));
+                    let up = (loud.clamp(0.0, 1.0) * half).round().max(0.5);
+                    let x = x + n as f32;
+                    let bar = [x, (middle - up).round(), x + 1.0, (middle + up).round()];
+                    self.sorted.push((batch, quad(bar, 0.0, 0.0)));
+                }
+            }
+            Shape::Line { .. } | Shape::Area { .. } | Shape::Text { .. } => {}
+        }
     }
 }
 
@@ -208,7 +383,8 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    fn area(&self, a: &Area) -> Result<()> {
+    /// 글자와 곡선만 그린다
+    fn area(&self, a: &Area, which: &[u32]) -> Result<()> {
         let at = |v: u32| v as f32 / self.scale;
         let area = Rect::new(
             at(a.left),
@@ -217,47 +393,41 @@ impl Pen<'_> {
             at(a.bottom - a.top),
         );
         let pen = &self.gpu.pen;
-        let (mut clip, mut pushed) = (Rect::default(), false);
+        let (mut clip, mut ink) = (None, None);
         // SAFETY: 자를 곳을 넣고 빼는 것이 짝이 맞는다. 가리키는 것은 부르는 동안 살아 있다
         unsafe {
-            pen.PushAxisAlignedClip(&raw const *&raw_rect(area), D2D1_ANTIALIAS_MODE_ALIASED);
-            pen.Clear(Some(&raw const *&raw_color(self.scene.background)));
-            for c in &self.scene.cmds {
+            for c in which.iter().map(|n| &self.scene.cmds[*n as usize]) {
                 if c.bounds.intersect(&area).is_empty() {
                     continue;
                 }
-                if !pushed || clip != c.clip {
-                    if pushed {
+                // 자를 곳이 바뀔 때마다 모아 둔 것을 내보내느라 느려진다. 잘리지 않는 것은 다시 그리는
+                // 곳으로만 자른다
+                let wanted = if c.cut { c.clip } else { area };
+                if clip != Some(wanted) {
+                    if clip.replace(wanted).is_some() {
                         pen.PopAxisAlignedClip();
                     }
-                    let inner = self.snap(c.clip.intersect(&area));
-                    pen.PushAxisAlignedClip(
-                        &raw const *&raw_rect(inner),
-                        D2D1_ANTIALIAS_MODE_ALIASED,
-                    );
-                    (clip, pushed) = (c.clip, true);
+                    let inner = raw_rect(self.snap(wanted.intersect(&area)));
+                    pen.PushAxisAlignedClip(&raw const inner, D2D1_ANTIALIAS_MODE_ALIASED);
                 }
-                self.gpu.brush.SetColor(&raw const *&raw_color(c.color));
+                if ink.replace(c.color) != Some(c.color) {
+                    let color = raw_color(c.color);
+                    self.gpu.brush.SetColor(&raw const color);
+                }
                 self.shape(&c.shape)?;
             }
-            if pushed {
+            if clip.is_some() {
                 pen.PopAxisAlignedClip();
             }
-            pen.PopAxisAlignedClip();
         }
         Ok(())
     }
 
-    /// 네모의 가장자리를 픽셀에 맞춘다. 배율이 125%여도 선이 흐려지지 않는다. 아무리 얇아도 한 픽셀은 된다
+    /// 자를 곳의 가장자리를 픽셀에 맞춘다
     fn snap(&self, r: Rect) -> Rect {
         let to = |v: f32| (v * self.scale).round() / self.scale;
-        let (x, y, one) = (to(r.x), to(r.y), 1.0 / self.scale);
-        Rect::new(
-            x,
-            y,
-            (to(r.right()) - x).max(one),
-            (to(r.bottom()) - y).max(one),
-        )
+        let (x, y) = (to(r.x), to(r.y));
+        Rect::new(x, y, to(r.right()) - x, to(r.bottom()) - y)
     }
 
     fn shape(&self, shape: &Shape) -> Result<()> {
@@ -265,30 +435,8 @@ impl Pen<'_> {
         // SAFETY: 그리는 중이고, 가리키는 것은 부르는 동안 살아 있다
         unsafe {
             match shape {
-                Shape::Fill { rect, radius } => {
-                    let rect = self.snap(*rect);
-                    if *radius > 0.0 {
-                        pen.FillRoundedRectangle(&raw const *&rounded(rect, *radius), brush);
-                    } else {
-                        pen.FillRectangle(&raw const *&raw_rect(rect), brush);
-                    }
-                }
-                Shape::Stroke {
-                    rect,
-                    radius,
-                    width,
-                } => {
-                    let width = (width * self.scale).round().max(1.0) / self.scale;
-                    // 선의 가운데가 지나는 곳
-                    let rect = self.snap(*rect).inset(width / 2.0);
-                    let radius = (radius - width / 2.0).max(0.0);
-                    pen.DrawRoundedRectangle(
-                        &raw const *&rounded(rect, radius),
-                        brush,
-                        width,
-                        None,
-                    );
-                }
+                // 네모는 따로 한꺼번에 그린다
+                Shape::Fill { .. } | Shape::Stroke { .. } | Shape::Bars { .. } => {}
                 Shape::Line { points, width } => {
                     let path = self.path(&self.scene.points[points.clone()], false)?;
                     pen.DrawGeometry(&path, brush, *width, &self.gpu.round);
@@ -341,14 +489,6 @@ fn raw_rect(r: Rect) -> D2D_RECT_F {
     }
 }
 
-fn rounded(r: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
-    D2D1_ROUNDED_RECT {
-        rect: raw_rect(r),
-        radiusX: radius,
-        radiusY: radius,
-    }
-}
-
 fn raw_color(c: Color) -> D2D1_COLOR_F {
     let [r, g, b, a] = c.0.map(|v| f32::from(v) / 255.0);
     D2D1_COLOR_F { r, g, b, a }
@@ -361,7 +501,8 @@ fn vector(p: Point) -> Vector2 {
 /// 창 안의 그림
 pub struct Canvas {
     window: HWND,
-    screen: Screen,
+    /// 장치를 잃고 아직 다시 만들지 못했으면 없다
+    screen: Option<Screen>,
     tiles: Tiles,
 }
 
@@ -373,6 +514,8 @@ struct Screen {
     /// 켜진 것을 보았다. 한 장을 낼 때까지 다시 켜지지 않으므로 기억해 둔다
     room: bool,
     sheet: Sheet,
+    #[cfg(test)]
+    lost: bool,
 }
 
 impl Screen {
@@ -413,6 +556,8 @@ impl Screen {
             ready,
             room: false,
             sheet,
+            #[cfg(test)]
+            lost: false,
         })
     }
 
@@ -428,6 +573,10 @@ impl Screen {
     }
 
     fn show(&mut self, scene: &Scene, areas: &[Area], scale: f32) -> Result<()> {
+        #[cfg(test)]
+        if self.lost {
+            return Err(DXGI_ERROR_DEVICE_REMOVED.into());
+        }
         self.gpu.draw(&self.sheet, scene, areas, scale)?;
         let mut dirty: Vec<RECT> = areas
             .iter()
@@ -463,59 +612,92 @@ impl Drop for Screen {
     }
 }
 
+/// 한 장을 그려 본 결과
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Shown {
+    Yes,
+    /// 앞의 장과 같아서 내지 않았다
+    Same,
+    /// 지금은 그릴 수 없다. 조금 뒤에 다시 한다
+    Later,
+}
+
 impl Canvas {
     pub(super) fn new(window: HWND, size: (u32, u32)) -> Result<Self> {
         Ok(Self {
             window,
-            screen: Screen::new(window, size)?,
+            screen: Some(Screen::new(window, size)?),
             tiles: Tiles::default(),
         })
     }
 
-    /// 다음 장을 받을 수 있을 때까지 기다리는 핸들
-    pub(super) fn ready(&self) -> HANDLE {
-        self.screen.ready
+    /// 다음 장을 낼 수 있을 때까지 기다릴 핸들. 지금 낼 수 있으면 없다.
+    /// 이것을 기다리다 깼으면 [`Canvas::set_ready`]를 부른다
+    pub(super) fn ready(&self) -> Option<HANDLE> {
+        let screen = self.screen.as_ref().filter(|s| !s.room)?;
+        Some(screen.ready)
+    }
+
+    /// 핸들이 켜진 것을 보았다. 한 번 보면 꺼지므로 여기에 적어 두지 않으면 그릴 차례를 잃는다
+    pub(super) fn set_ready(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.room = true;
+        }
     }
 
     /// 지금 한 장을 낼 수 있는가. 기다리지 않는다
     pub(super) fn is_ready(&mut self) -> bool {
-        let s = &mut self.screen;
+        let Some(s) = &mut self.screen else {
+            return true;
+        };
         // SAFETY: 살아 있는 핸들이다
         s.room = s.room || unsafe { WaitForSingleObject(s.ready, 0) } == WAIT_OBJECT_0;
         s.room
     }
 
-    /// 달라진 곳을 그려 화면에 낸다. 달라진 것이 없으면 아무것도 하지 않고 거짓을 돌려준다
-    pub(super) fn paint(&mut self, scene: &Scene, size: (u32, u32), scale: f32) -> Result<bool> {
-        if self.screen.sheet.size != size {
-            self.screen.resize(size)?;
+    /// 달라진 곳을 그려 화면에 낸다.
+    ///
+    /// 드라이버를 새로 깔거나 화면을 원격으로 넘기면 그래픽 장치가 사라진다. 그러면 처음부터 다시 만들어
+    /// 모두 그린다. 그래도 안 되면 나중에 다시 한다. 그림 때문에 앱이 끝나면 안 된다.
+    pub(super) fn paint(&mut self, scene: &Scene, size: (u32, u32), scale: f32) -> Shown {
+        for _ in 0..2 {
+            match self.attempt(scene, size, scale) {
+                Ok(true) => return Shown::Yes,
+                Ok(false) => return Shown::Same,
+                // 창 하나에 스왑 체인은 하나뿐이라, 옛것을 먼저 버려야 새로 만들 수 있다
+                Err(_) => {
+                    self.screen = None;
+                    self.tiles.forget();
+                }
+            }
+        }
+        Shown::Later
+    }
+
+    fn attempt(&mut self, scene: &Scene, size: (u32, u32), scale: f32) -> Result<bool> {
+        let screen = match &mut self.screen {
+            Some(screen) => screen,
+            none => none.insert(Screen::new(self.window, size)?),
+        };
+        if screen.sheet.size != size {
+            screen.resize(size)?;
             self.tiles.forget();
         }
         let areas = self.tiles.changed(scene, size, scale);
         if areas.is_empty() {
             return Ok(false);
         }
-        match self.screen.show(scene, &areas, scale) {
-            Err(e) if is_lost(&e) => {
-                // 드라이버를 새로 깔거나 화면을 원격으로 넘기면 장치가 사라진다. 처음부터 다시 그린다
-                self.screen = Screen::new(self.window, size)?;
-                self.tiles.forget();
-                let all = self.tiles.changed(scene, size, scale);
-                self.screen.show(scene, &all, scale)?;
-            }
-            shown => shown?,
-        }
+        screen.show(scene, &areas, scale)?;
         Ok(true)
     }
-}
 
-fn is_lost(e: &windows::core::Error) -> bool {
-    [
-        DXGI_ERROR_DEVICE_REMOVED,
-        DXGI_ERROR_DEVICE_RESET,
-        D2DERR_RECREATE_TARGET,
-    ]
-    .contains(&e.code())
+    /// 장치가 사라진 것처럼 만든다
+    #[cfg(test)]
+    pub(super) fn lose_device(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.lost = true;
+        }
+    }
 }
 
 /// 창 없이 그리는 종이. 시험과 속도 재기에 쓴다
