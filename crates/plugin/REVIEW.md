@@ -10,7 +10,7 @@
 ## sdk
 
 - 만드는 사람이 `unsafe`를 쓰지 않아도 되는 상태가 유지되는가
-- 공개 API가 바뀌었으면 `plugin-template`과 내장 6개가 같이 고쳐졌는가
+- 공개 API가 바뀌었으면 `plugin-template`과 내장 7개가 같이 고쳐졌는가
 
 ## host, ipc
 
