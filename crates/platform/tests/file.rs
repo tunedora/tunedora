@@ -49,7 +49,7 @@ fn child_that_saves_forever() {
     };
     let folder = Path::new(&folder);
     let (path, backup) = (folder.join("song.tune"), folder.join("song.bak"));
-    let first = read(&path, &backup).map_or(0, |b| version_of(&b).unwrap());
+    let first = read(&path, &backup).map_or(0, |b| version_of(&b.bytes).unwrap());
     for n in first + 1.. {
         replace(&path, &backup, &version(n)).unwrap();
         println!("saved {n}");
@@ -79,11 +79,11 @@ fn a_hundred_kills_while_saving_break_nothing() {
         let last = lines.map_while(Result::ok).filter_map(saved).last();
         let last = last.unwrap_or(first);
 
-        from_backup += u32::from(!path.exists());
-        let bytes = read(&path, &backup).unwrap();
-        let n = version_of(&bytes).expect("온전한 판이다");
+        let loaded = read(&path, &backup).unwrap();
+        let n = version_of(&loaded.bytes).expect("온전한 판이다");
         // 저장했다고 말한 판은 잃지 않는다
         assert!(n >= last && n > seen, "{n} {last} {seen}");
+        from_backup += u32::from(loaded.from_backup);
         seen = n;
     }
     println!("저장 {seen}번, 백업에서 읽은 것 {from_backup}번");
@@ -102,9 +102,16 @@ fn the_last_one_is_kept_as_a_backup() {
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2); // 임시 파일이 남지 않는다
     // 바꾸는 도중에 꺼진 모양
     fs::remove_file(&path).unwrap();
-    assert_eq!(version_of(&read(&path, &backup).unwrap()), Some(2));
+    let now = || read(&path, &backup).unwrap();
+    assert_eq!(
+        (version_of(&now().bytes), now().from_backup),
+        (Some(2), true)
+    );
     replace(&path, &backup, &version(4)).unwrap();
-    assert_eq!(version_of(&read(&path, &backup).unwrap()), Some(4));
+    assert_eq!(
+        (version_of(&now().bytes), now().from_backup),
+        (Some(4), false)
+    );
 }
 
 #[test]
@@ -128,4 +135,55 @@ fn waits_for_a_program_that_is_looking_at_the_file() {
     drop(hold);
     assert_eq!(version_of(&fs::read(&path).unwrap()), Some(2));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2);
+}
+
+#[test]
+fn long_paths_can_be_saved_again() {
+    let folder = Folder::new("long");
+    let deep = folder.0.join("가".repeat(100)).join("나".repeat(100));
+    fs::create_dir_all(&deep).unwrap();
+    let (path, backup) = (deep.join("song.tune"), deep.join("song.bak"));
+    assert!(path.as_os_str().len() > 260);
+    for n in 1..=3 {
+        replace(&path, &backup, &version(n)).unwrap();
+    }
+    assert_eq!(version_of(&fs::read(&path).unwrap()), Some(3));
+}
+
+#[test]
+fn saves_at_the_same_time_do_not_mix() {
+    let folder = Folder::new("together");
+    let (path, backup) = folder.song();
+    std::thread::scope(|s| {
+        for start in [1000, 2000, 3000] {
+            let (path, backup) = (&path, &backup);
+            s.spawn(move || {
+                for n in start..start + 20 {
+                    replace(path, backup, &version(n)).unwrap();
+                }
+            });
+        }
+    });
+    let n = version_of(&read(&path, &backup).unwrap().bytes).unwrap();
+    assert_eq!(n % 1000, 19); // 누군가의 마지막 판이다
+    assert!(version_of(&fs::read(&backup).unwrap()).is_some());
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2);
+}
+
+#[test]
+fn a_read_only_song_fails_at_once() {
+    let folder = Folder::new("readonly");
+    let (path, backup) = folder.song();
+    replace(&path, &backup, &version(1)).unwrap();
+    let set = |on| {
+        let mut p = fs::metadata(&path).unwrap().permissions();
+        p.set_readonly(on);
+        fs::set_permissions(&path, p).unwrap();
+    };
+    set(true);
+    let began = std::time::Instant::now();
+    assert!(replace(&path, &backup, &version(2)).is_err());
+    assert!(began.elapsed() < Duration::from_secs(1));
+    set(false);
+    assert_eq!(version_of(&fs::read(&path).unwrap()), Some(1));
 }
